@@ -121,6 +121,60 @@ void js8_window_status(remote_js8_status_t *s);
 bool js8_window_running(void);
 bool js8_window_remote(remote_js8_rc_t what, int32_t arg, const char *text);
 
+/* For the keyboard modes' page (views/keyboard.html): the PSK, Olivia and JTTY apps (dialog_psk.c, dialog_olivia.c,
+ * dialog_jtty.c) and CW.
+ * The apps hand over their state when it may have changed and every character their text panel shows, as it shows it
+ * ("kb {...}", "kbt {...}"); the page's commands ("kb WORD [ARG]") reach the open app through its _remote function */
+typedef enum {
+    REMOTE_KB_NONE,
+    REMOTE_KB_PSK,
+    REMOTE_KB_OLIVIA,
+    REMOTE_KB_JTTY,
+} remote_kb_app_t;
+
+#define REMOTE_KB_MACROS 12
+
+typedef struct {
+    remote_kb_app_t app;                    /* the app open, REMOTE_KB_NONE when none */
+    bool     tx;                            /* transmitting */
+    int      center, width;                 /* the decoder's audio frequency and the signal's width, Hz */
+    int      flo;                           /* the signal's low edge, Hz (JTTY's tones are above its frequency) */
+    int      tol;                           /* JTTY's Rx tolerance, Hz; -1 none */
+    int      lo, hi;                        /* the waterfall's span, Hz */
+    int      q;                             /* the decoder's quality, %; -1 none */
+    bool     lock;                          /* PSK: the squelch open; Olivia: the receiver locked */
+    int      sql;                           /* PSK's squelch threshold (quality %, 0 off), -1 none */
+    int32_t  dial;                          /* the radio's dial, Hz */
+    char     mode[24];                      /* "PSK31", "Olivia 8/250", "Contestia 4/125" */
+    char     dx[16], rst[8];                /* the QSO's DX call and the RST sent */
+    char     macros[REMOTE_KB_MACROS][16];  /* the macros' names, "" an empty slot */
+} remote_kb_status_t;
+
+typedef enum {
+    REMOTE_KB_SEND,                         /* text: sent as typed */
+    REMOTE_KB_MACRO,                        /* arg: the macro's slot, from 0, its fields filled as on the radio */
+    REMOTE_KB_STOP,
+    REMOTE_KB_MODE,                         /* the next mode (PSK31/63, Olivia's and Contestia's variants) */
+    REMOTE_KB_CENTER,                       /* arg: Hz */
+    REMOTE_KB_CLEAR,                        /* the text and the waterfall */
+    REMOTE_KB_RESYNC,                       /* the receiver started over */
+    REMOTE_KB_SQL,                          /* arg: PSK's squelch threshold, 0 off */
+} remote_kb_rc_t;
+
+/* LVGL thread. The state, NULL when the app closes; a character of the text panel (tx: ours), the panel cleared */
+void remote_server_kb_status(const remote_kb_status_t *s);
+void remote_server_kb_put(char c, bool tx);
+/* LVGL thread: a whole line of the panel (JTTY's: a message grows frame by frame), kind 0 received, 1 received off
+ * our frequency (dim), 2 ours. The same key (the receiver's message id, non-zero) again replaces it; key 0 a new line */
+void remote_server_kb_line(uint32_t key, int kind, const char *text);
+void remote_server_kb_clear(void);
+
+/* In dialog_psk.c, dialog_olivia.c and dialog_jtty.c, LVGL thread: a command of the page's. NULL done, else why not (on the screen
+ * too) */
+const char *dialog_psk_remote(remote_kb_rc_t what, int32_t arg, const char *text);
+const char *dialog_olivia_remote(remote_kb_rc_t what, int32_t arg, const char *text);
+const char *dialog_jtty_remote(remote_kb_rc_t what, int32_t arg, const char *text);
+
 #ifdef __cplusplus
 }
 #endif

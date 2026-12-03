@@ -67,7 +67,10 @@
  *  CALL" and "js8 send TEXT" work the JS8 app (js8_window.c, through the types of remote_server.h), whose messages
  *  go out as "js8r {...}" (the last 64 to a page that opens later; one still coming in keeps its id as it grows),
  *  its state as "js8 {...}" (with "note": the answer to the last command) and, after "js8 wf 1", its waterfall as
- *  FT8's. "pos LAT
+ *  FT8's. "kb open psk|olivia|jtty|close|stop|mode|clear|resync", "kb send TEXT", "kb macro N", "kb center HZ", "kb sql Q"
+ *  work the PSK, Olivia or JTTY app, whose state goes out as "kb {...}" and its text panel as "kbt {...}" (only what is new,
+ *  "kbclear" when it starts over), its waterfall after "kb wf 1" as FT8's; "cwtx mode|stop", "cwtx send TEXT", "cwtx
+ *  wpm N" the CW keyer, whose state goes out as "cwtx {...}". "pos LAT
  *  LON [ACC]" gives the radio the phone's position (degrees, the accuracy in metres; Field Ops uses
  *  it when no GPS is plugged in, operate without control: it touches nothing of the RF side), "clk?
  *  MS" and "clk MS RTT" the phone's clock (clock_from_phone: the radio's set from it in the field,
@@ -115,7 +118,11 @@
 #include "cfg/cfg_api.h"
 #include "cluster/client.h"
 #include "cluster/spots.h"
+#include "cw_encoder.h"
 #include "dialog_field.h"
+#include "dialog_jtty.h"
+#include "dialog_olivia.h"
+#include "dialog_psk.h"
 #include "dsp.h"
 #include "ext_tune.h"
 #include "ft8_window.h"
@@ -1551,6 +1558,241 @@ static void js8_status_line(char *buf, size_t n, const remote_js8_status_t *s) {
     snprintf(buf + k, n - k, "}");
 }
 
+/* ---- The keyboard modes: PSK, Olivia (their text panel, their state) and CW (the keyer) ----------------------
+ *
+ * The text is kept as the app's panel shows it, in pieces of one direction each (received or ours): a piece grows
+ * while the same side goes on, and only what is new of it goes out ("kbt {"id":N,"tx":0|1,"t":"..."}", the page adds
+ * it to its piece N). A whole line (JTTY's messages, which grow frame by frame) goes whole each time it changes, with
+ * "r":1 (the page replaces its piece) and "dim":1 for one heard off our frequency. A page that opens later gets the
+ * pieces kept, as far as they went out. "kbclear" when the app's panel was cleared, or another app opened */
+#define KB_SEGS  64
+#define KB_SEG   256
+#define KB_LINE  2048
+static struct {
+    uint32_t id;
+    uint32_t key;                   /* a whole line's (remote_server_kb_line), 0 for text added to */
+    bool     tx, dim;
+    uint16_t len, sent;             /* sent: as far as it went out to the pages; a whole line's 0 when it changed */
+    char     t[KB_SEG];
+} kb_seg[KB_SEGS];
+static uint32_t           kb_ids;           /* the newest piece's id, 0 none */
+static uint32_t           kb_clears;        /* counts the clears; the panel thread says them */
+static remote_kb_status_t kb_st;            /* the open app's state, as it handed it over */
+static remote_kb_app_t    kb_last_app;      /* the last app that opened: another one starts the text over */
+static uint32_t           kb_notes;         /* counts the answers to the pages' commands */
+static bool               kb_note_err;
+static char               kb_note[96];
+
+static const char *kb_app_name(remote_kb_app_t a) {
+    return a == REMOTE_KB_PSK ? "psk" : a == REMOTE_KB_OLIVIA ? "olivia" : a == REMOTE_KB_JTTY ? "jtty" : "";
+}
+
+/* app_mux held */
+static void kb_reset(void) {
+    memset(kb_seg, 0, sizeof(kb_seg));
+    kb_clears++;
+}
+
+void remote_server_kb_status(const remote_kb_status_t *s) {
+    pthread_mutex_lock(&app_mux);
+    if (s) {
+        if (s->app != kb_last_app) {
+            kb_last_app = s->app;
+            kb_reset();
+        }
+        kb_st = *s;
+    } else {
+        memset(&kb_st, 0, sizeof(kb_st));   /* REMOTE_KB_NONE: closed; its text stays for the page */
+    }
+    pthread_mutex_unlock(&app_mux);
+}
+
+void remote_server_kb_put(char c, bool tx) {
+    pthread_mutex_lock(&app_mux);
+    uint32_t at = kb_ids % KB_SEGS;
+    if (!kb_ids || kb_seg[at].id != kb_ids || kb_seg[at].key || kb_seg[at].tx != tx || kb_seg[at].len >= KB_SEG - 1) {
+        kb_ids++;
+        at              = kb_ids % KB_SEGS;
+        kb_seg[at].id   = kb_ids;
+        kb_seg[at].key  = 0;
+        kb_seg[at].tx   = tx;
+        kb_seg[at].dim  = false;
+        kb_seg[at].len  = kb_seg[at].sent = 0;
+    }
+    kb_seg[at].t[kb_seg[at].len++] = c;
+    pthread_mutex_unlock(&app_mux);
+}
+
+void remote_server_kb_line(uint32_t key, int kind, const char *text) {
+    uint32_t at    = 0;
+    bool     found = false;
+
+    pthread_mutex_lock(&app_mux);
+    uint32_t first = kb_ids > KB_SEGS ? kb_ids - KB_SEGS + 1 : 1;
+    for (uint32_t id = kb_ids; key && id >= first && id && !found; id--)
+        if (kb_seg[id % KB_SEGS].id == id && kb_seg[id % KB_SEGS].key == key) {
+            at    = id % KB_SEGS;
+            found = true;
+        }
+    if (!found) {
+        kb_ids++;
+        at             = kb_ids % KB_SEGS;
+        kb_seg[at].id  = kb_ids;
+        kb_seg[at].key = key ? key : 0xFFFFFFFFu;     /* a whole line, never added to */
+    }
+    size_t n = strlen(text);
+    if (n > KB_SEG - 2)
+        n = KB_SEG - 2;
+    memcpy(kb_seg[at].t, text, n);
+    kb_seg[at].t[n++] = '\n';                       /* a line of its own */
+    kb_seg[at].len    = (uint16_t)n;
+    kb_seg[at].sent   = 0;
+    kb_seg[at].tx     = kind == 2;
+    kb_seg[at].dim    = kind == 1;
+    pthread_mutex_unlock(&app_mux);
+}
+
+void remote_server_kb_clear(void) {
+    pthread_mutex_lock(&app_mux);
+    kb_reset();
+    pthread_mutex_unlock(&app_mux);
+}
+
+/* An answer to a page's command, for every page (err: a refusal): LVGL thread */
+static void kb_note_set(bool err, const char *text) {
+    pthread_mutex_lock(&app_mux);
+    kb_notes++;
+    kb_note_err = err;
+    snprintf(kb_note, sizeof(kb_note), "%s", text ? text : "");
+    pthread_mutex_unlock(&app_mux);
+}
+
+/* The panel's text into a JSON string: line breaks kept as \n, other control characters dropped, a byte past ASCII
+ * (PSK's varicode has them) as '?' */
+static size_t kb_json_text(char *out, size_t n, const char *s, size_t len) {
+    size_t k = 0;
+    if (n < 3)
+        return 0;
+    out[k++] = '"';
+    for (size_t i = 0; i < len && k + 4 < n; i++) {
+        unsigned char ch = (unsigned char)s[i];
+        if (ch == '"' || ch == '\\') {
+            out[k++] = '\\';
+            out[k++] = (char)ch;
+        } else if (ch == '\n') {
+            out[k++] = '\\';
+            out[k++] = 'n';
+        } else if (ch >= 0x20 && ch < 0x7F) {
+            out[k++] = (char)ch;
+        } else if (ch >= 0x80) {
+            out[k++] = '?';
+        }
+    }
+    out[k++] = '"';
+    out[k]   = 0;
+    return k;
+}
+
+/* "kbt {...}": the piece at, from byte from to to; app_mux held */
+static void kb_text_line(char *buf, size_t n, uint32_t at, size_t from, size_t to) {
+    size_t k = snprintf(buf, n, "kbt {\"id\":%u,\"tx\":%d,\"dim\":%d,\"r\":%d,\"t\":", kb_seg[at].id, kb_seg[at].tx,
+                        kb_seg[at].dim, kb_seg[at].key != 0);
+    k += kb_json_text(buf + k, n - k - 1, kb_seg[at].t + from, to - from);
+    snprintf(buf + k, n - k, "}");
+}
+
+/* "kb {...}": the open app's state and the last answer; app_mux held */
+static void kb_status_line(char *buf, size_t n) {
+    const remote_kb_status_t *s = &kb_st;
+    size_t k = snprintf(buf, n, "kb {\"app\":\"%s\",\"open\":%d,\"tx\":%d,\"center\":%d,\"width\":%d,\"flo\":%d,"
+                        "\"tol\":%d,\"lo\":%d,\"hi\":%d,\"q\":%d,\"lock\":%d,\"sql\":%d,\"dial\":%d,\"notes\":%u,"
+                        "\"noteerr\":%d,\"note\":",
+                        kb_app_name(s->app), s->app != REMOTE_KB_NONE, s->tx, s->center, s->width, s->flo, s->tol, s->lo,
+                        s->hi, s->q, s->lock, s->sql, s->dial, kb_notes, kb_note_err);
+    k += json_str(buf + k, n - k, kb_note);
+    k += snprintf(buf + k, n - k, ",\"mode\":");
+    k += json_str(buf + k, n - k, s->mode);
+    k += snprintf(buf + k, n - k, ",\"dx\":");
+    k += json_str(buf + k, n - k, s->dx);
+    k += snprintf(buf + k, n - k, ",\"rst\":");
+    k += json_str(buf + k, n - k, s->rst);
+    k += snprintf(buf + k, n - k, ",\"macros\":[");
+    for (int i = 0; i < REMOTE_KB_MACROS && k < n - 40; i++) {
+        if (i)
+            buf[k++] = ',';
+        k += json_str(buf + k, n - k, s->macros[i]);
+    }
+    snprintf(buf + k, n - k, "]}");
+}
+
+/* The pieces kept, as far as they went out: to a client that just subscribed; app_mux held */
+static void kb_history(client_t *c, char *line, size_t n) {
+    uint32_t first = kb_ids > KB_SEGS ? kb_ids - KB_SEGS + 1 : 1;
+    for (uint32_t id = first; id <= kb_ids; id++) {
+        uint32_t at = id % KB_SEGS;
+        if (kb_seg[at].id != id || !kb_seg[at].sent)
+            continue;
+        kb_text_line(line, n, at, 0, kb_seg[at].sent);
+        client_text(c, line);
+    }
+}
+
+/* What is new of the text, to every page: the panel thread */
+static void panel_kb_flush(void) {
+    static uint32_t clears_told;
+    static char     line[KB_LINE];
+
+    pthread_mutex_lock(&app_mux);
+    if (kb_clears != clears_told) {
+        clears_told = kb_clears;
+        panel_broadcast("kbclear");
+    }
+    uint32_t first = kb_ids > KB_SEGS ? kb_ids - KB_SEGS + 1 : 1;
+    for (uint32_t id = first; id <= kb_ids; id++) {
+        uint32_t at = id % KB_SEGS;
+        if (kb_seg[at].id != id || kb_seg[at].len <= kb_seg[at].sent)
+            continue;
+        kb_text_line(line, sizeof(line), at, kb_seg[at].key ? 0 : kb_seg[at].sent, kb_seg[at].len);   /* a line whole */
+        kb_seg[at].sent = kb_seg[at].len;
+        panel_broadcast(line);
+    }
+    pthread_mutex_unlock(&app_mux);
+}
+
+/* CW: what the page sent last to the keyer, and its send's number (cw_encoder.h), and the answers to its commands */
+static char     cw_tx_text[512];
+static unsigned cw_tx_id;
+static uint32_t cw_notes;
+static bool     cw_note_err;
+static char     cw_note[96];
+
+static void cw_note_set(bool err, const char *text) {
+    pthread_mutex_lock(&app_mux);
+    cw_notes++;
+    cw_note_err = err;
+    snprintf(cw_note, sizeof(cw_note), "%s", text ? text : "");
+    pthread_mutex_unlock(&app_mux);
+}
+
+/* "cwtx {...}": the keyer's state for the CW page: the radio in CW, the speed, the decoder on, the keyer busy, our
+ * text on the air (the last one the page sent while the keyer is still on it) */
+static void cw_status_line(char *buf, size_t n) {
+    int32_t  m      = cparam_i_get(cfg_cur_mode);
+    unsigned on_air = cw_encoder_sending();
+
+    pthread_mutex_lock(&app_mux);
+    size_t k = snprintf(buf, n, "cwtx {\"cw\":%d,\"wpm\":%d,\"dec\":%d,\"busy\":%d,\"ours\":%d,\"locked\":%d,"
+                        "\"notes\":%u,\"noteerr\":%d,\"note\":",
+                        m == radio_mode_cw || m == radio_mode_cwr, (int)param_i_get(cfg_key_speed),
+                        (int)param_i_get(cfg_cw_decoder), on_air != 0, on_air && on_air == cw_tx_id,
+                        main_screen_mode_locked(), cw_notes, cw_note_err);
+    k += json_str(buf + k, n - k, cw_note);
+    k += snprintf(buf + k, n - k, ",\"text\":");
+    k += json_str(buf + k, n - k - 1, on_air && on_air == cw_tx_id ? cw_tx_text : "");
+    pthread_mutex_unlock(&app_mux);
+    snprintf(buf + k, n - k, "}");
+}
+
 /* The rows kept and the CW text so far: to a client that just subscribed */
 static void panel_app_history(client_t *c) {
     char line[CW_HIST * 2 + 16];
@@ -1578,6 +1820,7 @@ static void panel_app_history(client_t *c) {
         json_str(line + k, sizeof(line) - k, text);
         client_text(c, line);
     }
+    kb_history(c, line, sizeof(line));
     pthread_mutex_unlock(&app_mux);
 }
 
@@ -1610,15 +1853,15 @@ static void ft8_status_line(char *buf, size_t n, const ft8_status_t *s) {
 
 /* What the panel asks of the apps, on the LVGL thread */
 typedef enum { A_FT8_OPEN, A_FT8_CLOSE, A_FT8, A_WEFAX_OPEN, A_WEFAX_CLOSE, A_WEFAX, A_JS8_OPEN, A_JS8_CLOSE, A_JS8,
-               A_LOG } acmd_id_t;
+               A_LOG, A_KB_OPEN, A_KB_CLOSE, A_KB, A_CW_MODE, A_CW_SEND, A_CW_STOP, A_CW_WPM } acmd_id_t;
 
 typedef struct {
     acmd_id_t   id;
-    int         what;       /* ft8_rc_t, wefax_rc_t, remote_js8_rc_t */
+    int         what;       /* ft8_rc_t, wefax_rc_t, remote_js8_rc_t, remote_kb_rc_t; A_KB_OPEN's remote_kb_app_t */
     int32_t     arg;
     bool        has_cell;
     cell_data_t cell;
-    char        text[512];  /* A_LOG's QSO; A_JS8's message (500 characters at most) or call */
+    char        text[512];  /* A_LOG's QSO; A_JS8's message (500 characters at most) or call; A_KB's, A_CW_SEND's */
     uint64_t    log_id;     /* A_LOG: the page's number for its answer, 0 for none */
     uint64_t    who;        /* A_LOG: the session it came from */
     uint64_t    sum;        /* A_LOG: its text as sent, hashed (log_sum) */
@@ -1726,6 +1969,81 @@ static void log_flush(void) {
     }
 }
 
+/* LVGL thread: a command of the keyboard modes' page, to the app open */
+static void kb_apply(const acmd_t *a) {
+    const char *why;
+
+    if (dialog_type_is_run(dialog_psk))
+        why = dialog_psk_remote((remote_kb_rc_t)a->what, a->arg, a->text);
+    else if (dialog_type_is_run(dialog_olivia))
+        why = dialog_olivia_remote((remote_kb_rc_t)a->what, a->arg, a->text);
+    else if (dialog_type_is_run(dialog_jtty))
+        why = dialog_jtty_remote((remote_kb_rc_t)a->what, a->arg, a->text);
+    else
+        why = "No keyboard mode (PSK, Olivia, JTTY) is open on the radio";
+    kb_note_set(why != NULL, why ? why : a->what == REMOTE_KB_SEND || a->what == REMOTE_KB_MACRO ? "Sending" : "");
+}
+
+/* LVGL thread: the radio in CW, an app that holds the mode closed first (it gives the radio's mode back) */
+static void cw_mode_apply(void) {
+    int32_t m = cparam_i_get(cfg_cur_mode);
+
+    if (m == radio_mode_cw || m == radio_mode_cwr) {
+        cw_note_set(false, "The radio is in CW");
+        return;
+    }
+    if (main_screen_digital_app())
+        main_screen_close_app();
+    if (main_screen_mode_locked()) {
+        cw_note_set(true, "The mode is held on the radio: close the app that holds it");
+        return;
+    }
+    backlight_tick();
+    cparam_i_set(cfg_cur_mode, radio_mode_cw);
+    cw_note_set(false, "CW mode");
+}
+
+/* LVGL thread: a line to key, as the CW keyboard sends it (its <macros> filled, upper case, no '#'). Not over a
+ * send of the keyer's own: the page waits, or stops it */
+static void cw_send_apply(const char *text) {
+    int32_t     m = cparam_i_get(cfg_cur_mode);
+    char        buf[sizeof(cw_tx_text)];
+    size_t      k = 0;
+    const char *x;
+
+    if (m != radio_mode_cw && m != radio_mode_cwr) {
+        cw_note_set(true, "The radio is not in CW: CW mode first");
+        return;
+    }
+    if (cw_encoder_state() != CW_ENCODER_IDLE) {
+        cw_note_set(true, "The keyer is sending: wait, or Stop");
+        return;
+    }
+    for (x = cw_encoder_expand(text); *x && k < sizeof(buf) - 1; x++)
+        if (*x != '#')
+            buf[k++] = (char)toupper((unsigned char)*x);
+    if (*x)                                 /* cut short: not inside a letter of two bytes (Å) */
+        while (k && ((unsigned char)buf[k - 1] & 0xC0) == 0x80)
+            k--;
+    if (k && ((unsigned char)buf[k - 1] & 0xC0) == 0xC0)
+        k--;
+    buf[k] = 0;
+    if (!k) {
+        cw_note_set(true, "Nothing to send");
+        return;
+    }
+    unsigned id = cw_encoder_send(buf, false);
+    if (!id) {
+        cw_note_set(true, "The keyer did not start");
+        return;
+    }
+    pthread_mutex_lock(&app_mux);
+    cw_tx_id = id;
+    memcpy(cw_tx_text, buf, k + 1);
+    pthread_mutex_unlock(&app_mux);
+    cw_note_set(false, "Sending");
+}
+
 static void app_apply(void *arg) {
     acmd_t *a = (acmd_t *)arg;
 
@@ -1771,6 +2089,38 @@ static void app_apply(void *arg) {
             break;
         case A_LOG:
             log_answer(a->who, a->log_id, a->sum, dialog_field_qso_log(a->text));
+            break;
+        case A_KB_OPEN: {
+            dialog_t *want = a->what == REMOTE_KB_OLIVIA ? dialog_olivia
+                           : a->what == REMOTE_KB_JTTY   ? dialog_jtty
+                                                         : dialog_psk;
+            if (!dialog_type_is_run(want)) {
+                backlight_tick();
+                main_screen_start_app(a->what == REMOTE_KB_OLIVIA ? ACTION_APP_OLIVIA
+                                      : a->what == REMOTE_KB_JTTY ? ACTION_APP_JTTY
+                                                                  : ACTION_APP_PSK);
+            }
+            break;
+        }
+        case A_KB_CLOSE:
+            if (dialog_type_is_run(dialog_psk) || dialog_type_is_run(dialog_olivia) || dialog_type_is_run(dialog_jtty))
+                main_screen_close_app();
+            break;
+        case A_KB:
+            kb_apply(a);
+            break;
+        case A_CW_MODE:
+            cw_mode_apply();
+            break;
+        case A_CW_SEND:
+            cw_send_apply(a->text);
+            break;
+        case A_CW_STOP:
+            cw_encoder_stop();
+            cw_note_set(false, "Stopped");
+            break;
+        case A_CW_WPM:
+            param_i_set(cfg_key_speed, LV_CLAMP(BOARD_KEY_SPEED_MIN, a->arg, BOARD_KEY_SPEED_MAX));
             break;
     }
 }
@@ -1861,6 +2211,75 @@ static bool app_js8_cmd(const char *what, const char *arg) {
     return scheduler_put(app_apply, &a, sizeof(a));
 }
 
+/* "kb open psk|olivia|jtty", "kb close", "kb send TEXT", "kb macro N", "kb stop|mode|clear|resync", "kb center HZ", "kb sql
+ * Q": the keyboard modes' page, to the PSK or Olivia app open. False for a word it does not know or an argument
+ * missing */
+static bool app_kb_cmd(const char *what, const char *arg) {
+    static const struct {
+        const char    *name;
+        remote_kb_rc_t rc;
+        bool           needs;           /* an argument */
+    } words[] = {{"send", REMOTE_KB_SEND, true},     {"macro", REMOTE_KB_MACRO, true}, {"stop", REMOTE_KB_STOP, false},
+                 {"mode", REMOTE_KB_MODE, false},    {"center", REMOTE_KB_CENTER, true},
+                 {"clear", REMOTE_KB_CLEAR, false},  {"resync", REMOTE_KB_RESYNC, false},
+                 {"sql", REMOTE_KB_SQL, true}};
+    acmd_t a = {.id = A_KB};
+
+    if (!strcasecmp(what, "open")) {
+        a.id = A_KB_OPEN;
+        if (!arg || (strcasecmp(arg, "psk") && strcasecmp(arg, "olivia") && strcasecmp(arg, "jtty")))
+            return false;
+        a.what = !strcasecmp(arg, "olivia") ? REMOTE_KB_OLIVIA
+               : !strcasecmp(arg, "jtty")   ? REMOTE_KB_JTTY
+                                            : REMOTE_KB_PSK;
+    } else if (!strcasecmp(what, "close")) {
+        a.id = A_KB_CLOSE;
+    } else {
+        size_t i = 0;
+        while (i < sizeof(words) / sizeof(words[0]) && strcasecmp(words[i].name, what)) i++;
+        if (i == sizeof(words) / sizeof(words[0]))
+            return false;
+        if (words[i].needs && (!arg || !*arg || strlen(arg) >= sizeof(a.text)))
+            return false;
+        a.what = words[i].rc;
+        if (words[i].needs && a.what != REMOTE_KB_SEND) {
+            char *end;
+            a.arg = (int32_t)strtol(arg, &end, 10);
+            if (*end)
+                return false;
+        }
+        snprintf(a.text, sizeof(a.text), "%s", a.what == REMOTE_KB_SEND ? arg : "");
+    }
+    return scheduler_put(app_apply, &a, sizeof(a));
+}
+
+/* "cwtx mode" (the radio in CW), "cwtx send TEXT", "cwtx stop", "cwtx wpm N": the CW page's keyer */
+static bool app_cw_cmd(const char *what, const char *arg) {
+    acmd_t a = {0};
+
+    if (!strcasecmp(what, "mode")) {
+        a.id = A_CW_MODE;
+    } else if (!strcasecmp(what, "stop")) {
+        a.id = A_CW_STOP;
+    } else if (!strcasecmp(what, "send")) {
+        if (!arg || !*arg || strlen(arg) >= sizeof(a.text))
+            return false;
+        a.id = A_CW_SEND;
+        snprintf(a.text, sizeof(a.text), "%s", arg);
+    } else if (!strcasecmp(what, "wpm")) {
+        char *end;
+        if (!arg || !*arg)
+            return false;
+        a.id  = A_CW_WPM;
+        a.arg = (int32_t)strtol(arg, &end, 10);
+        if (*end)
+            return false;
+    } else {
+        return false;
+    }
+    return scheduler_put(app_apply, &a, sizeof(a));
+}
+
 /* "log CALL|RSTS|RSTR|NAME|QTH|GRID|COUNTRY" (dialog_field_qso_log's text), the day's log;
  * "logq ID CALL|..." the same, answered with the ID. A queue with no room answers "no" at once:
  * the page must not believe a QSO sent into nothing was logged (audit A21). An ID this session
@@ -1908,6 +2327,8 @@ static void *panel_thread(void *arg) {
     uint64_t       fax_ms = 0, js8_ms = 0;
     static remote_js8_status_t js8_last;
     static char    jline[1024];     /* the JS8 state's line: its texts may be escaped whole */
+    static char    kline[KB_LINE], kb_told[KB_LINE];    /* the keyboard modes' state: now, and as last sent */
+    static char    cline[1536], cw_told[1536];          /* the CW keyer's */
     bool           have_last = false;
     uint32_t       sp_seq = 0, spots_gen = 0, plan_gen = band_plan_gen();
     uint64_t       state_ms = 0, meter_ms = 0, spots_ms = 0, ft8_ms = 0, ft8_sent_ms = 0;
@@ -1980,6 +2401,12 @@ static void *panel_thread(void *arg) {
                     js8_window_status(&js8_last);
                     js8_status_line(jline, sizeof(jline), &js8_last);
                     client_text(c, jline);
+                    pthread_mutex_lock(&app_mux);
+                    kb_status_line(kline, sizeof(kline));
+                    pthread_mutex_unlock(&app_mux);
+                    client_text(c, kline);
+                    cw_status_line(cline, sizeof(cline));
+                    client_text(c, cline);
                     panel_app_history(c);
                     if (changed)
                         pstate_line(line, sizeof(line), &s);     /* the line the others get */
@@ -2058,6 +2485,20 @@ static void *panel_thread(void *arg) {
                 js8_status_line(jline, sizeof(jline), &js);
                 panel_broadcast(jline);
             }
+            /* The keyboard modes and the CW keyer: on a change */
+            pthread_mutex_lock(&app_mux);
+            kb_status_line(kline, sizeof(kline));
+            pthread_mutex_unlock(&app_mux);
+            if (strcmp(kline, kb_told)) {
+                memcpy(kb_told, kline, sizeof(kb_told));
+                panel_broadcast(kline);
+            }
+            cw_status_line(cline, sizeof(cline));
+            if (strcmp(cline, cw_told)) {
+                memcpy(cw_told, cline, sizeof(cw_told));
+                panel_broadcast(cline);
+            }
+            panel_kb_flush();
             panel_cw_flush();
             log_flush();
         }
@@ -2351,6 +2792,19 @@ static void handle_text(client_t *c, char *text) {
         client_text(c, "err pairing refused over the internet: pair this browser at home, then Use away from home");
         return;
     }
+    /* The keyboard modes' text as it is (it has spaces); it transmits: a session that may */
+    if (!strncmp(text, "kb send ", 8) || !strncmp(text, "cwtx send ", 10)) {
+        bool kb = text[0] == 'k';
+        if (!allowed(c, ROLE_OPERATE, true))
+            return;
+        if (!c->tx_ok) {
+            client_text(c, "err this session may not transmit");
+            return;
+        }
+        if (!(kb ? app_kb_cmd("send", text + 8) : app_cw_cmd("send", text + 10)))
+            client_textf(c, "err %s send: an empty text, one too long, or the radio is busy", kb ? "kb" : "cwtx");
+        return;
+    }
     if (!strncmp(text, "js8 send ", 9)) {   /* the message as it is: it has spaces */
         if (allowed(c, ROLE_OPERATE, true) && !app_js8_cmd("send", text + 9))
             client_text(c, "err js8 send: an empty message, one too long, or the radio is busy");
@@ -2530,6 +2984,18 @@ static void handle_text(client_t *c, char *text) {
             return;
         if (!app_wefax_cmd(a[1]))
             client_textf(c, "err wefax %s", a[1]);
+    } else if (!strcmp(a[0], "kb") && n >= 3 && !strcmp(a[1], "wf")) {
+        c->appwf = atoi(a[2]) != 0;         /* only watching: no role needed */
+    } else if ((!strcmp(a[0], "kb") || !strcmp(a[0], "cwtx")) && n >= 2) {
+        bool kb = a[0][0] == 'k';
+        if (!allowed(c, ROLE_OPERATE, true))
+            return;
+        if (kb && !strcasecmp(a[1], "macro") && !c->tx_ok) {
+            client_text(c, "err this session may not transmit");
+            return;
+        }
+        if (!(kb ? app_kb_cmd(a[1], n >= 3 ? a[2] : NULL) : app_cw_cmd(a[1], n >= 3 ? a[2] : NULL)))
+            client_textf(c, "err %s %s", a[0], a[1]);
     } else if (!strcmp(a[0], "js8") && n >= 2) {
         if (!allowed(c, ROLE_OPERATE, true))
             return;

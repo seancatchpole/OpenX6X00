@@ -9617,6 +9617,51 @@ On a phone the page has the FT8 page's tabs, and a bar under the thumb with
 what goes out next, the seconds to it, Open, CQ, HB, Auto and Stop; a chat
 opens over the whole screen, the arrow goes back to the list.
 
+### PSK, Olivia, JTTY and CW in the browser
+
+Apps > PSK (`http://x6100.local/psk`), Apps > Olivia
+(`http://x6100.local/olivia`) and Apps > JTTY (`http://x6100.local/jtty`)
+show the radio's PSK window (PSK31 and PSK63), its Olivia window (Olivia and
+Contestia) and its JTTY window on one page each:
+
+- Waterfall: the app's own, the audio it decodes, with the decoder's band
+  on it in green (red while transmitting). A click moves the decoder there,
+  as the main knob does: PSK then snaps onto the signal under it, Olivia
+  rebuilds its receiver. Our TX goes where the decoder is.
+- Text: the radio's text panel as it fills, received text in white and ours
+  in red, line for line (a line the radio only wraps is one line here). A
+  page that opens later gets what the radio kept of it. Follow keeps the
+  newest text in view.
+- A line to type: Enter or Send keys it as the radio's Free Text does. The
+  radio's macros are chips over it, keyed with their fields (DX call, RST
+  and the others) filled on the radio, as its macro buttons do.
+- The buttons: Open or Close, Mode (PSK31/PSK63, or the next Olivia or
+  Contestia variant), the centre with - and + (5 Hz), Resync, Clear (the
+  text and the waterfall, on the radio too) and Stop TX. Beside them what
+  the receiver does (PSK: squelch open or closed, Olivia: locked or
+  searching), its quality, the DX call and the RST sent. PSK's squelch has
+  - and + and Off.
+
+JTTY's page is the same with JTTY's own ways: a message grows on its line
+frame by frame, as on the radio, and one heard off our frequency is dimmed
+with its audio Hz in front; the frequency is that of the lowest tone (Freq
+Hz, the band drawn over the four tones); the macros are the radio's F1-F8
+(the exchange its serial, shown beside them), and the Rx tolerance is
+shown. A typed line goes out in upper case, 80 characters at most. JTTY
+has one mode and no squelch.
+
+Apps > CW (`http://x6100.local/cwapp`) shows what the radio's CW decoder
+makes of the signal (Settings > CW turns it on), and sends lines to its
+keyer at the KEY speed, with WPM - and +. {CALL} in a line becomes the
+radio's callsign, as on its CW keyboard; the chips key the usual lines.
+CW mode puts the radio in CW, closing an app that holds the mode first.
+A line is refused while the keyer is still sending: wait, or Stop.
+
+Keying needs a paired browser in control whose session may transmit, as
+the Panel's PTT does. The radio's answer to a command shows on the page's
+status line ("TX busy", "No DX call: set it first"). The PSK and Olivia
+pages open their app on the radio by themselves, as the FT8 page does.
+
 ### WeFax in the browser
 
 Apps > WeFax (`http://x6100.local/wefax`) shows the radio's

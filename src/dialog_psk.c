@@ -77,6 +77,7 @@
 #include "psk_macro.h"
 #include "digi_qso.h"           /* shared QSO state: DX call and RST */
 #include "digi_textlog.h"       /* the text on the card (#55) */
+#include "remote_server.h"       /* the keyboard modes' page */
 
 #include <math.h>
 #include <pthread.h>
@@ -280,6 +281,7 @@ static void rst_press_cb(button_data_t *b);
 static void rst_hold_cb(button_data_t *b);
 
 static void macro_press(int idx);
+static void remote_push(void);   /* the state to the browser's page */
 static void macro_hold(int idx);
 
 static char macro_labels[PSK_MACRO_MAX][PSK_MACRO_NAME_LEN + 2];
@@ -441,6 +443,7 @@ static void txt_clear(void)
     txt_head = 0;
     txt_cnt = 1;
     txt_dirty = true;
+    remote_server_kb_clear();
 }
 
 static void txt_new_line(bool tx)
@@ -454,6 +457,13 @@ static void txt_new_line(bool tx)
     txt_dirty = true;
 }
 
+/* A line of its own, on the browser's page too (a line only wrapped here is one line there) */
+static void txt_break(bool tx)
+{
+    remote_server_kb_put('\n', txt[txt_head].tx);
+    txt_new_line(tx);
+}
+
 static void txt_put(char c, bool tx)
 {
     txt_line_t *l = &txt[txt_head];
@@ -462,7 +472,7 @@ static void txt_put(char c, bool tx)
      * way round, so the colours never mix within one line. */
     if (l->tx != tx) {
         if (l->len > 0) {
-            txt_new_line(tx);
+            txt_break(tx);
             l = &txt[txt_head];
         } else {
             l->tx = tx;
@@ -470,7 +480,7 @@ static void txt_put(char c, bool tx)
     }
 
     if (c == '\n') {
-        txt_new_line(tx);
+        txt_break(tx);
         return;
     }
 
@@ -482,6 +492,7 @@ static void txt_put(char c, bool tx)
     l->s[l->len++] = c;
     l->s[l->len] = '\0';
     txt_dirty = true;
+    remote_server_kb_put(c, tx);
 }
 
 /*
@@ -625,13 +636,13 @@ static void tx_echo_cb(const char *text)
         n--;
 
     if (txt[txt_head].len > 0)
-        txt_new_line(true);
+        txt_break(true);
 
     for (size_t i = 0; i < n; i++) {
         if (p[i] != '\r')
             txt_put(p[i], true);
     }
-    txt_new_line(false);
+    txt_break(false);
 }
 
 /* ---- Spectrum and waterfall ------------------------------------------- */
@@ -832,6 +843,9 @@ static void wf_line_ui(void *data)
     }
 
     lv_waterfall_add_data(waterfall, l->db, (uint16_t)l->n);
+    /* the browser's (the pages that asked): bin i is centred on bin0 + i * df */
+    remote_server_app_wf(l->db, (unsigned)l->n, (int)lroundf(sp_bin0_hz - sp_df / 2),
+                         (int)lroundf(sp_bin0_hz + (l->n - 0.5f) * sp_df));
 
     if (l->n > PSK_SPEC_MAXBIN) {
         free(l->db);
@@ -1252,6 +1266,7 @@ static void status_timer_cb(lv_timer_t *t)
 
     track();
     refresh_btn(&btn_status);
+    remote_push();
 }
 
 static void refresh_macro_labels(void)
@@ -1324,16 +1339,17 @@ static bool input_cancel_cb(void)
 
 /* ---- Transmit --------------------------------------------------------- */
 
-static void send_text(const char *text)
+/* NULL sent, else why not (said on the screen too) */
+static const char *send_text(const char *text)
 {
     char buf[PSK_MACRO_TEXT_LEN + 400];
 
     if (!text || !*text)
-        return;
+        return "Nothing to send";
 
     if (psk_tx_is_on()) {
         msg_update_text_fmt("#%06x PSK: TX busy#", theme_hex(TC_err));
-        return;
+        return "TX busy";
     }
 
     /* Start and finish on a fresh line on the other station's screen. */
@@ -1343,9 +1359,10 @@ static void send_text(const char *text)
         msg_update_text_fmt("%s TX...", mode_name());
         was_tx = true;
         refresh_btn(&btn_status);
-    } else {
-        msg_update_text_fmt("#%06x PSK: TX busy#", theme_hex(TC_err));
+        return NULL;
     }
+    msg_update_text_fmt("#%06x PSK: TX busy#", theme_hex(TC_err));
+    return "TX busy";
 }
 
 static bool free_text_ok_cb(void)
@@ -1353,7 +1370,7 @@ static bool free_text_ok_cb(void)
     const char *t = textarea_window_get();
 
     if (alive && t && *t)
-        send_text(t);
+        (void)send_text(t);
     input_end();
     return true;
 }
@@ -1403,30 +1420,39 @@ static void clear_press_cb(button_data_t *b)
 
 /* ---- Macros ----------------------------------------------------------- */
 
-static void macro_press(int idx)
+/* The macro in slot idx, its fields filled, on the air: NULL sent, else why not (said on the screen too) */
+static const char *macro_send(int idx)
 {
+    static char why[64];
     const psk_macro_t *m;
     char out[PSK_MACRO_TEXT_LEN + 128];
     const char *missing = NULL;
 
     if (input_active)
-        return;
+        return "A text window is open on the radio";
 
     m = psk_macro_get(idx);
     if (!m) {
         msg_update_text_fmt("Empty slot - hold to create a macro");
-        return;
+        return "That macro slot is empty";
     }
 
     if (!psk_macro_expand(m->text, out, sizeof(out), &missing)) {
-        if (missing && strcmp(missing, "<CALL>") == 0)
+        if (missing && strcmp(missing, "<CALL>") == 0) {
             msg_update_text_fmt("#%06x No DX call - set it on page 2#", theme_hex(TC_err));
-        else
-            msg_update_text_fmt("#%06x %s is empty#", theme_hex(TC_err), missing ? missing : "?");
-        return;
+            return "No DX call: set it first";
+        }
+        msg_update_text_fmt("#%06x %s is empty#", theme_hex(TC_err), missing ? missing : "?");
+        snprintf(why, sizeof(why), "%s is empty", missing ? missing : "A field");
+        return why;
     }
 
-    send_text(out);
+    return send_text(out);
+}
+
+static void macro_press(int idx)
+{
+    (void)macro_send(idx);
 }
 
 /* Editor, two steps: name, then text. Both windows
@@ -1659,6 +1685,85 @@ static void key_cb(lv_event_t *e)
     }
 }
 
+/* ---- The browser's keyboard modes page (remote_server.h) ------------------ */
+
+/* The window's state to the page; LVGL thread */
+static void remote_push(void)
+{
+    remote_kb_status_t s = {.app = REMOTE_KB_PSK};
+    int                n = psk_macros_count();
+
+    s.tx     = psk_tx_is_on();
+    s.center = (int)psk_tx_get_center();
+    s.width  = FINDER_W_HZ;
+    s.flo    = s.center - s.width / 2;
+    s.tol    = -1;
+    s.lo     = (int)lroundf(sp_edge_lo);
+    s.hi     = (int)lroundf(sp_edge_hi);
+    s.q      = psk_rx_quality();
+    s.lock   = sql_open;
+    s.sql    = sql_thr;
+    s.dial   = (int32_t)cparam_i_get(cfg_fg_freq);
+    snprintf(s.mode, sizeof(s.mode), "%s", mode_name());
+    snprintf(s.dx, sizeof(s.dx), "%s", digi_qso_dx());
+    snprintf(s.rst, sizeof(s.rst), "%s", digi_qso_rst_sent());
+    for (int i = 0; i < PSK_MACRO_MAX && i < REMOTE_KB_MACROS; i++) {
+        const psk_macro_t *m = i < n ? psk_macro_get(i) : NULL;
+        snprintf(s.macros[i], sizeof(s.macros[i]), "%s", m && m->name[0] ? m->name : "");
+    }
+    remote_server_kb_status(&s);
+}
+
+const char *dialog_psk_remote(remote_kb_rc_t what, int32_t arg, const char *text)
+{
+    const char *why = NULL;
+
+    if (!alive)
+        return "PSK is not open on the radio";
+
+    switch (what) {
+        case REMOTE_KB_SEND:
+            why = input_active ? "A text window is open on the radio" : send_text(text);
+            break;
+        case REMOTE_KB_MACRO:
+            why = arg >= 0 && arg < PSK_MACRO_MAX ? macro_send((int)arg) : "No such macro";
+            break;
+        case REMOTE_KB_STOP:
+            psk_tx_stop();
+            break;
+        case REMOTE_KB_MODE:
+            if (psk_tx_is_on())
+                why = "Stop TX first";
+            else
+                dialog_psk_set_mode(!dialog_psk_is_63());
+            break;
+        case REMOTE_KB_CENTER:          /* as the knob: there, then onto the signal under it */
+            if (psk_tx_is_on()) {
+                why = "Stop TX first";
+            } else {
+                set_center((int)arg);
+                snap_later();
+            }
+            break;
+        case REMOTE_KB_CLEAR:
+            clear_press_cb(NULL);
+            break;
+        case REMOTE_KB_RESYNC:
+            restart_rx();
+            break;
+        case REMOTE_KB_SQL:
+            sql_thr = (uint8_t)LV_CLAMP(0, arg, SQL_MAX_Q);
+            if (sql_thr > 0)
+                sql_last = sql_thr;
+            sql_dirty = true;
+            sql_save();
+            refresh_btn(&btn_sql);
+            break;
+    }
+    remote_push();
+    return why;
+}
+
 static void construct_cb(lv_obj_t *parent)
 {
     dialog.obj = dialog_init(parent);
@@ -1786,6 +1891,7 @@ static void construct_cb(lv_obj_t *parent)
 
     status_timer = lv_timer_create(status_timer_cb, TRACK_PERIOD_MS, NULL);
     text_timer = lv_timer_create(text_timer_cb, 100, NULL);
+    remote_push();
 }
 
 static void del_timer(lv_timer_t **t)
@@ -1799,6 +1905,7 @@ static void del_timer(lv_timer_t **t)
 static void destruct_cb(void)
 {
     alive = false;
+    remote_server_kb_status(NULL);
 
     del_timer(&status_timer);
     del_timer(&text_timer);

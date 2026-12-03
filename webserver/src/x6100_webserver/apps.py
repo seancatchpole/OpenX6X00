@@ -532,6 +532,47 @@ def js8_page():
     return bottle.template('js8', me=js_value(read_callsign() or ""), grid=js_value(read_param("qth") or ""))
 
 
+# The keyboard modes' pages (views/keyboard.html): the radio's PSK, Olivia or JTTY app from the browser, as the others over the
+# Panel's socket ("kb ...", src/remote_server.c). The app's name for the page, the radio's names of it (main_screen's
+# app_name: what the radio's state says is open), a line of its own for the help
+KB_APPS = {
+    "psk": ("PSK", "pulse", ["PSK31", "PSK63"],
+            "PSK31 and PSK63: Mode switches between them."),
+    "olivia": ("Olivia", "wave", ["Olivia", "Contestia"],
+               "Olivia and Contestia: Mode steps through their variants (tones / bandwidth)."),
+    "jtty": ("JTTY", "pulse", ["JTTY"],
+             "JTTY, WSJT-X's keyboard mode: a message grows on its line frame by frame, those heard off our frequency "
+             "dimmed with their audio Hz; the macros are the radio's F1-F8, the exchange its serial."),
+}
+
+
+def kb_page(app):
+    label, icon, names, help_line = KB_APPS[app]
+    return bottle.template('keyboard', app=js_value(app), label=label, js_label=js_value(label), icon=icon,
+                           names=js_value(names), help=help_line)
+
+
+@app.route('/psk')
+def psk_page():
+    return kb_page("psk")
+
+
+@app.route('/olivia')
+def olivia_page():
+    return kb_page("olivia")
+
+
+@app.route('/jtty')
+def jtty_page():
+    return kb_page("jtty")
+
+
+# The CW page (views/cw.html): the radio's CW decoder and its keyer ("cwtx ...")
+@app.route('/cwapp')
+def cw_page():
+    return bottle.template('cw')
+
+
 # The country of a call for the apps' pages (their flags and distances): AD1C's cty.dat as the radio reads it
 # (src/dxcc.c), /mnt/cty.dat first so a newer one put on the card counts here too, then the image's; the last is the
 # source tree's (a server on a PC). Sent whole, compact, and looked up in the page as dxcc_lookup does (app_wall.js):

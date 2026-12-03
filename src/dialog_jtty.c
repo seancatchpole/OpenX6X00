@@ -56,6 +56,7 @@
 #include "psk_spec.h"           /* the waterfall of the keyboard modes */
 #include "digi_qso.h"           /* shared QSO state: DX call */
 #include "digi_textlog.h"       /* the text on the card (#55) */
+#include "remote_server.h"       /* the keyboard modes' page */
 
 #include <ctype.h>
 #include <math.h>
@@ -133,6 +134,8 @@ static psk_spec_t  spec;
 static bool        spec_ok = false;
 static float       sp_edge_lo = 200.0f;
 static float       sp_edge_hi = 2800.0f;
+static float       sp_bin0_hz = 0.0f;  /* the browser's waterfall: where the bins are */
+static float       sp_df = 1.0f;
 
 /* F1-F8 are a macro list, as the PSK and Olivia ones: /mnt/jtty_macros.txt, one
  * "name<TAB>text" line per key in order. A missing file is written with the WSJT-X
@@ -169,6 +172,7 @@ static void dial_hold_cb(button_data_t *b);
 static void tol_press_cb(button_data_t *b);
 static void clear_press_cb(button_data_t *b);
 static void fkey(int n);
+static void remote_push(void);   /* the state to the browser's page */
 
 static buttons_page_t page_1, page_2, page_3, page_4, page_5;
 
@@ -278,6 +282,7 @@ static void txt_clear(void)
     txt_head = -1;
     txt_cnt = 0;
     txt_dirty = true;
+    remote_server_kb_clear();
 }
 
 static txt_line_t *txt_add(uint8_t kind, uint32_t id)
@@ -394,6 +399,7 @@ static void rx_msg_ui(void *data)
     else
         snprintf(l->s, sizeof(l->s), "%4.0f  %+3ld dB  %s", m->freq, db, m->text);
     txt_dirty = true;
+    remote_server_kb_line(m->id, l->kind, l->s);     /* the browser's: the line whole, as it grows */
 
     /* A CQ heard is a spot; the call is a field of its own, not text */
     if (m->complete && m->call[0] && (m->call_kind == JTTY_CALL_CQ || m->call_kind == JTTY_CALL_TU_CQ) &&
@@ -432,8 +438,12 @@ static void wf_line_ui(void *data)
 {
     struct wf_line *l = (struct wf_line *)data;
 
-    if (alive && waterfall)
+    if (alive && waterfall) {
         lv_waterfall_add_data(waterfall, l->db, (uint16_t)l->n);
+        /* the browser's (the pages that asked): bin i is centred on bin0 + i * df */
+        remote_server_app_wf(l->db, (unsigned)l->n, (int)lroundf(sp_bin0_hz - sp_df / 2),
+                             (int)lroundf(sp_bin0_hz + (l->n - 0.5f) * sp_df));
+    }
     free(l->db);
 }
 
@@ -497,6 +507,8 @@ static void apply_range(void)
     psk_spec_reset(&spec);
     sp_edge_lo = psk_spec_edge_lo_hz(&spec);
     sp_edge_hi = psk_spec_edge_hi_hz(&spec);
+    sp_bin0_hz = psk_spec_bin0_hz(&spec);
+    sp_df = psk_spec_df(&spec);
     pthread_mutex_unlock(&spec_mux);
 
     jtty_rx_set_range(sp_edge_lo, sp_edge_hi);
@@ -719,6 +731,7 @@ static void status_timer_cb(lv_timer_t *t)
         draft_dirty = true;
     was_tx = tx;
     refresh_btn(&btn_status);
+    remote_push();
 }
 
 /* ---- Keyboard focus around text entry (as dialog_psk.c) --------------- */
@@ -766,29 +779,32 @@ static void textarea_set_copy(const char *text)
 
 /* ---- Transmit --------------------------------------------------------- */
 
-static void send_text(const char *text, int profile)
+/* NULL queued, else why not (said on the screen too) */
+static const char *send_text(const char *text, int profile)
 {
     char canon[JTTY_MSG_LEN + 1];
 
     if (!text || !*text)
-        return;
+        return "Nothing to send";
     if (!jtty_tx_send(text, profile, canon)) {
         msg_update_text_fmt("#%06x JTTY: TX queue full#", theme_hex(TC_err));
-        return;
+        return "TX queue full, or a character JTTY cannot send";
     }
     txt_line_t *l = txt_add(2, 0);
     snprintf(l->s, sizeof(l->s), "%s", canon);
+    remote_server_kb_line(0, 2, canon);
     digi_textlog_tx("JTTY", (uint32_t)cparam_i_get(cfg_fg_freq) + jtty_tx_get_freq(), canon);
     was_tx = true;
     draft_dirty = true;
     refresh_btn(&btn_status);
+    return NULL;
 }
 
 static void send_draft(void)
 {
     if (!draft[0])
         return;
-    send_text(draft, JTTY_PROFILE_UNKNOWN);
+    (void)send_text(draft, JTTY_PROFILE_UNKNOWN);
     draft[0] = '\0';
     draft_dirty = true;
 }
@@ -950,26 +966,29 @@ static void fkey_hold(int n)
         textarea_set_copy(fkey_name[edit_key]);
 }
 
-static void fkey(int n)
+/* Macro n (1 to 8), its fields filled, queued: NULL done, else why not (said on the screen too) */
+static const char *fkey_send(int n)
 {
     char out[JTTY_MSG_LEN + 1] = "", exch[16];
     const char *dx = digi_qso_dx(), *my = params.callsign.x, *tpl;
     size_t o = 0;
 
-    if (input_active || n < 1 || n > FKEYS)
-        return;
+    if (input_active)
+        return "A text window is open on the radio";
+    if (n < 1 || n > FKEYS)
+        return "No such macro";
     if (n > fkey_count) {
         msg_update_text_fmt("F%d is empty - hold to set it", n);
-        return;
+        return "That macro slot is empty";
     }
     tpl = fkey_text[n - 1];
     if (strstr(tpl, "%H") && !(dx && *dx)) {
         msg_update_text_fmt("#%06x No DX call - set it on page 1#", theme_hex(TC_err));
-        return;
+        return "No DX call: set it first";
     }
     if (strstr(tpl, "%M") && !(my && *my)) {
         msg_update_text_fmt("#%06x No callsign - set it in Settings#", theme_hex(TC_err));
-        return;
+        return "No callsign: set it in Settings";
     }
     snprintf(exch, sizeof(exch), "599 %03d", serial);
     for (const char *p = tpl; *p && o < JTTY_MSG_LEN; p++) {
@@ -986,7 +1005,12 @@ static void fkey(int n)
         }
     }
     /* The contest profile: "599 <serial>" is one frame, as WSJT-X's native keys */
-    send_text(out, JTTY_PROFILE_RTTY);
+    return send_text(out, JTTY_PROFILE_RTTY);
+}
+
+static void fkey(int n)
+{
+    (void)fkey_send(n);
 }
 
 /* CapsLock+1 to 8 on a keyboard (screen_main.c): macro n, as its button, while JTTY has the keyboard: open, with no
@@ -1004,7 +1028,7 @@ static bool free_text_ok_cb(void)
     const char *t = textarea_window_get();
 
     if (alive && t && *t)
-        send_text(t, JTTY_PROFILE_UNKNOWN);
+        (void)send_text(t, JTTY_PROFILE_UNKNOWN);
     input_end();
     return true;
 }
@@ -1185,6 +1209,92 @@ static lv_obj_t *panel_box(lv_coord_t y, lv_coord_t h)
     return box;
 }
 
+/* ---- The browser's keyboard modes page (remote_server.h) ------------------ */
+
+/* The window's state to the page; LVGL thread */
+static void remote_push(void)
+{
+    remote_kb_status_t s = {.app = REMOTE_KB_JTTY};
+
+    s.tx     = jtty_tx_is_on();
+    s.center = (int)jtty_tx_get_freq();
+    s.width  = FINDER_W_HZ;
+    s.flo    = s.center - FINDER_LO_HZ;
+    s.tol    = tols[tol_idx];
+    s.lo     = (int)lroundf(sp_edge_lo);
+    s.hi     = (int)lroundf(sp_edge_hi);
+    s.q      = -1;
+    s.lock   = false;
+    s.sql    = -1;
+    s.dial   = (int32_t)cparam_i_get(cfg_fg_freq);
+    snprintf(s.mode, sizeof(s.mode), "JTTY");
+    snprintf(s.dx, sizeof(s.dx), "%s", digi_qso_dx());
+    snprintf(s.rst, sizeof(s.rst), "599 %03d", serial);
+    for (int i = 0; i < fkey_count && i < FKEYS && i < REMOTE_KB_MACROS; i++)
+        snprintf(s.macros[i], sizeof(s.macros[i]), "%s", fkey_name[i]);
+    remote_server_kb_status(&s);
+}
+
+const char *dialog_jtty_remote(remote_kb_rc_t what, int32_t arg, const char *text)
+{
+    static char why_long[48];
+    const char *why = NULL;
+    char        up[JTTY_MSG_LEN + 1];
+    size_t      n = 0;
+
+    if (!alive)
+        return "JTTY is not open on the radio";
+
+    switch (what) {
+        case REMOTE_KB_SEND:            /* as typed on the radio: upper case, no double spaces */
+            if (input_active) {
+                why = "A text window is open on the radio";
+                break;
+            }
+            for (const char *p = text; *p; p++) {
+                char c = (char)toupper((unsigned char)*p);
+                if (c == ' ' && (n == 0 || up[n - 1] == ' '))
+                    continue;
+                if (n == JTTY_MSG_LEN) {
+                    snprintf(why_long, sizeof(why_long), "Too long: %d characters at most", JTTY_MSG_LEN);
+                    why = why_long;
+                    break;
+                }
+                up[n++] = c;
+            }
+            up[n] = '\0';
+            if (!why)
+                why = send_text(up, JTTY_PROFILE_UNKNOWN);
+            break;
+        case REMOTE_KB_MACRO:
+            why = fkey_send((int)arg + 1);
+            break;
+        case REMOTE_KB_STOP:
+            jtty_tx_stop();
+            break;
+        case REMOTE_KB_MODE:
+            why = "JTTY has one mode";
+            break;
+        case REMOTE_KB_CENTER:          /* as the knob */
+            if (jtty_tx_is_on())
+                why = "Stop TX first";
+            else
+                set_freq((int)arg);
+            break;
+        case REMOTE_KB_CLEAR:
+            clear_press_cb(NULL);
+            break;
+        case REMOTE_KB_RESYNC:
+            jtty_rx_reset();
+            break;
+        case REMOTE_KB_SQL:
+            why = "JTTY has no squelch";
+            break;
+    }
+    remote_push();
+    return why;
+}
+
 static void construct_cb(lv_obj_t *parent)
 {
     lv_coord_t tx_h;
@@ -1281,6 +1391,7 @@ static void construct_cb(lv_obj_t *parent)
 
     status_timer = lv_timer_create(status_timer_cb, TRACK_PERIOD_MS, NULL);
     text_timer = lv_timer_create(text_timer_cb, 100, NULL);
+    remote_push();
 }
 
 static void del_timer(lv_timer_t **t)
@@ -1294,6 +1405,7 @@ static void del_timer(lv_timer_t **t)
 static void destruct_cb(void)
 {
     alive = false;
+    remote_server_kb_status(NULL);
 
     del_timer(&status_timer);
     del_timer(&text_timer);

@@ -16,6 +16,9 @@ See the Makefile:
    app's own branch, which wants operate and control: after it, a viewer's "ft8 wf 1" was refused as an unknown
    command. "js8 send TEXT" is taken before the words are split (its text has spaces), a text message of 500
    characters fits TEXT_MAX, and the JS8 page's ring and lines are as the page reads them.
+6. The keyboard modes (PSK, Olivia, JTTY, CW): "kb wf" taken before the role is asked, "kb send" / "cwtx send" before the
+   words are split, the pages' text fits, the lines the radio sends are those the pages read, and the apps hand their
+   text panel and their state over.
 5. Each Apps page opens its app on the radio by itself, once (RadioSession.autoOpen in radio_session.js, from
    OlivLoze's fork): auto_open.js runs it under node on a clock of its own (opened after the wait for the role, never
    over another app, not paired said without a dialog, once only, a timeout said); each page calls it with its own
@@ -54,6 +57,7 @@ except ImportError:
 
 BUILD = os.path.join(HERE, "build")
 APPS = ("ft8", "js8", "wefax")       # the Apps menu's pages
+KB_PAGES = ("psk", "olivia", "jtty", "cwapp")  # and the keyboard modes' (views/keyboard.html, views/cw.html)
 runs = 0
 
 
@@ -209,14 +213,15 @@ class Pages(unittest.TestCase):
     def test_general_has_the_tiles(self):
         code, page, _ = self.req("/")
         self.assertEqual(code, 200)
-        for name in APPS:
+        for name in APPS + KB_PAGES:
             self.assertIn(b'class="tile" href="/%s"' % name.encode(), page)
 
     def test_static_files(self):
         """What the apps' pages load from /static is there, served (the map's land and the satellite picture,
         which app_wall.js asks for, too)"""
-        for name in APPS:
+        for name in APPS + KB_PAGES:
             code, page, _ = self.req("/" + name)
+            self.assertEqual(code, 200, name)
             loads = set(re.findall(rb'(?:src|href)="/static/([^"?]+)', page)) | {b"img/world.svg", b"img/world_sat.jpg"}
             for f in loads:
                 code, body, _ = self.req("/static/" + f.decode())
@@ -324,7 +329,7 @@ class PanelFlags(unittest.TestCase):
     cell in flags.png; the page turns it into the sprite's offset itself"""
 
     def setUp(self):
-        with open(os.path.join(TOP, "webserver", "src", "x6100_webserver", "views", "panel.html")) as f:
+        with open(os.path.join(TOP, "webserver", "src", "x6100_webserver", "views", "panel.html"), encoding="utf-8") as f:
             self.page = f.read()
         with open(os.path.join(STATIC, "img", "flags.json")) as f:
             self.n = json.load(f)["n"]
@@ -370,7 +375,7 @@ class AutoOpen(unittest.TestCase):
         views = os.path.join(TOP, "webserver", "src", "x6100_webserver", "views")
         names = {"ft8": "PROTOS", "js8": '["JS8"]', "wefax": '["WeFax"]'}
         for app in APPS:
-            with open(os.path.join(views, app + ".html")) as f:
+            with open(os.path.join(views, app + ".html"), encoding="utf-8") as f:
                 page = f.read()
             self.assertIn('RadioSession.autoOpen({cmd: "%s", names: %s' % (app, names[app]), page, app)
             msg = "fax" if app == "wefax" else app
@@ -378,8 +383,8 @@ class AutoOpen(unittest.TestCase):
                             app)
             self.assertTrue(re.search(r'head === "state"\)(?:[^\n]*\n){0,2}[^\n]*autoOpen\(\)', page), app)
             self.assertIn("/static/js/radio_session.js?v=9", page, app)
-        self.assertIn('PROTOS = ["FT4", "FT8", "FT2"]', open(os.path.join(views, "ft8.html")).read())
-        self.assertIn("autoOpen: autoOpen", open(os.path.join(STATIC, "js", "radio_session.js")).read())
+        self.assertIn('PROTOS = ["FT4", "FT8", "FT2"]', open(os.path.join(views, "ft8.html"), encoding="utf-8").read())
+        self.assertIn("autoOpen: autoOpen", open(os.path.join(STATIC, "js", "radio_session.js"), encoding="utf-8").read())
 
 
 class DisplayPage(unittest.TestCase):
@@ -444,6 +449,64 @@ class RemoteWords(unittest.TestCase):
         acmd_text = int(re.search(r"char +text\[(\d+)\]; +/\* A_LOG's QSO", src).group(1))
         self.assertGreater(text_max, len("js8 send ") + tx_max)
         self.assertGreater(acmd_text, tx_max)
+
+
+class KeyboardModes(unittest.TestCase):
+    """The keyboard modes (PSK, Olivia, JTTY: "kb ...", CW: "cwtx ...") in src/remote_server.c and their pages"""
+    def test_watching_and_text_before_the_rest(self):
+        src = source("remote_server.c")
+        body = src[src.index("static void handle_text(client_t *c, char *text)"):]
+        self.assertLess(body.index('!strcmp(a[0], "kb") && n >= 3 && !strcmp(a[1], "wf")'),
+                        body.index('!strcmp(a[0], "kb") || !strcmp(a[0], "cwtx")) && n >= 2)'))
+        self.assertLess(body.index('!strncmp(text, "kb send ", 8)'), body.index("strtok(text,"))
+        self.assertLess(body.index('!strncmp(text, "cwtx send ", 10)'), body.index("strtok(text,"))
+
+    def test_text_room(self):
+        """The pages' 400 characters fit a text message and the command's queue"""
+        src = source("remote_server.c")
+        text_max = int(re.search(r"#define TEXT_MAX +(\d+)", src).group(1))
+        acmd_text = int(re.search(r"char +text\[(\d+)\]; +/\* A_LOG's QSO", src).group(1))
+        views = os.path.join(TOP, "webserver", "src", "x6100_webserver", "views")
+        for page, cmd in (("keyboard.html", "kb send "), ("cw.html", "cwtx send ")):
+            html = open(os.path.join(views, page), encoding="utf-8").read()
+            room = int(re.search(r'id="msg" maxlength="(\d+)"', html).group(1))
+            self.assertGreater(text_max, len(cmd) + room, page)
+            self.assertGreater(acmd_text, room, page)
+
+    def test_the_lines_the_pages_read(self):
+        src = source("remote_server.c")
+        views = os.path.join(TOP, "webserver", "src", "x6100_webserver", "views")
+        kb = open(os.path.join(views, "keyboard.html"), encoding="utf-8").read()
+        cw = open(os.path.join(views, "cw.html"), encoding="utf-8").read()
+        for head in ('"kb {', '"kbt {', '"kbclear"'):
+            self.assertIn(head, src)
+        for head in ('head === "kb"', 'head === "kbt"', 'head === "kbclear"'):
+            self.assertIn(head, kb)
+        self.assertIn('if (p.r) el.textContent = p.t; else el.textContent += p.t;', kb)
+        for key in ("id", "tx", "dim", "r", "t"):
+            self.assertIn('\\"%s\\":' % key, src[src.index("static void kb_text_line("):], key)
+        self.assertIn('"cwtx {', src)
+        self.assertIn('head === "cwtx"', cw)
+        for key in ("app", "open", "tx", "center", "width", "flo", "tol", "q", "lock", "sql", "dial", "notes", "noteerr", "note",
+                    "mode", "dx", "rst", "macros"):
+            self.assertIn('\\"%s\\":' % key, src[src.index("static void kb_status_line("):], key)
+        for key in ("cw", "wpm", "dec", "busy", "ours", "notes", "noteerr", "note", "text"):
+            self.assertIn('\\"%s\\":' % key, src[src.index("static void cw_status_line("):], key)
+
+    def test_the_apps_hand_their_text_over(self):
+        """Each app's text panel goes to the page as it shows it, its state on its timer and at the close"""
+        for name, app in (("dialog_psk.c", "REMOTE_KB_PSK"), ("dialog_olivia.c", "REMOTE_KB_OLIVIA"),
+                          ("dialog_jtty.c", "REMOTE_KB_JTTY")):
+            src = source(name)
+            if name == "dialog_jtty.c":     # its messages whole, as they grow, and ours
+                self.assertIn("remote_server_kb_line(m->id, l->kind, l->s);", src)
+                self.assertIn("remote_server_kb_line(0, 2, canon);", src)
+            else:
+                self.assertIn("remote_server_kb_put(c, tx);", src, name)
+            self.assertIn("remote_server_kb_clear();", src, name)
+            self.assertIn("remote_server_kb_status(NULL);", src[src.index("static void destruct_cb(void)"):], name)
+            self.assertIn(".app = %s" % app, src, name)
+            self.assertIn("remote_server_app_wf(", src, name)
 
 
 if __name__ == "__main__":

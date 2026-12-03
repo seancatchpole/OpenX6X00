@@ -1,0 +1,252 @@
+% rebase('base.html', title=label)
+<link href="/static/css/apps.css?v=2" rel="stylesheet">
+<style>
+/* The keyboard modes' page: the radio's PSK, Olivia or JTTY app from the browser (app: "psk", "olivia" or "jtty",
+ * apps.py). The
+ * radio decodes, keys and logs its text on its own; the page shows its waterfall and its text panel as the radio's
+ * screen has them, and types, sends its macros and works its buttons ("kb ..." over the Panel's socket,
+ * src/remote_server.c). SPDX-License-Identifier: LGPL-2.1-or-later */
+.kb-wall{display:grid;grid-template-rows:200px minmax(0,1fr);gap:10px;height:620px;min-height:440px}
+.kbtext{position:absolute;inset:0;overflow-y:auto;margin:0;padding:10px 14px;white-space:pre-wrap;word-break:break-word;
+  font:15px/1.55 var(--mono);color:var(--text);scrollbar-width:thin;scrollbar-color:var(--line2) transparent}
+.kbtext .tx{color:var(--c-me)}
+.kbtext .dim{color:var(--dim)}
+.kbtext .empty{color:var(--dim);font:13px system-ui,sans-serif}
+.kb-say{display:flex;gap:6px;padding:8px 10px;border-top:1px solid var(--line);background:var(--well)}
+.kb-say input{flex:1;min-width:0;font:14px var(--mono);padding:6px 9px}
+.kb-say .btn.go{color:#111;background:var(--accent);border-color:var(--accent)}
+.kb-say small{font:11.5px var(--mono);color:var(--dim);align-self:center;min-width:34px;text-align:right}
+.kb-mac{display:flex;flex-wrap:wrap;gap:5px;padding:7px 10px 0;background:var(--well)}
+.kb-mac:empty{display:none}
+.kb-mac .chip{border:1px solid var(--line2)}
+.kb-text .mb{display:flex;flex-direction:column}
+.kb-text .mb>.tbox{position:relative;flex:1;min-height:0}
+.kbst{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:13px;color:var(--dim)}
+.kbst b{font:600 13.5px var(--mono);color:var(--text)}
+.kbst .tx{color:var(--err)} .kbst .ok{color:var(--ok)}
+.desk.kb{grid-template-columns:auto minmax(0,1fr) auto}
+.kb .acts{grid-template-columns:repeat(3,auto)}
+@media (max-width:760px){
+  .kb-wall{display:flex;flex-direction:column;height:auto!important}
+  .kb-wall .mon{min-height:0}
+  #m-wf .mb{height:30vh;min-height:170px}
+  #m-wf .mh{display:flex}
+  .kb-text .mb{height:50vh;min-height:300px;flex:none}
+  .desk.kb{grid-template-columns:1fr}
+  main{padding-bottom:20px}
+}
+</style>
+
+<div class="app-page">
+<h2><svg class="i"><use href="#i-{{icon}}"/></svg>{{label}}</h2>
+<div class="app-top">
+  <span class="lbl" id="where">-</span>
+  <span id="ses" class="health"></span><span class="grow"></span><span id="health" class="health"></span>
+</div>
+
+<section class="kb-wall" id="wall">
+  <article class="mon" id="m-wf">
+    <div class="mh"><span class="led off" id="led-wf"></span><h3>Waterfall</h3>
+      <span class="lbl">the app's audio</span>
+      <div class="meta"><span class="lbl">A click: the decoder there</span></div></div>
+    <div class="mb"><div class="wf">
+      <div class="scale" id="scale"></div>
+      <div class="wfb" id="wfb"><canvas id="wfc" width="480" height="200"></canvas><canvas id="wfo"></canvas>
+        <div class="empty" id="wf-empty">The app is closed: Open starts it on the radio, and its waterfall shows here.</div></div>
+    </div></div>
+  </article>
+
+  <article class="mon kb-text" id="m-text">
+    <div class="mh"><span class="led" id="led-rx" style="--c:var(--ok)"></span><h3>Text</h3>
+      <span class="lbl">received, <span style="color:var(--c-me)">sent</span></span>
+      <div class="meta"><button type="button" class="chip" id="b-follow" aria-pressed="true" title="Keep the newest text in view">Follow</button></div></div>
+    <div class="mb">
+      <div class="tbox"><pre class="kbtext" id="txt"><span class="empty" id="txt-empty">Nothing yet: the radio's text panel shows here as it fills.</span></pre></div>
+      <div class="kb-mac" id="macros"></div>
+      <div class="kb-say"><input id="msg" maxlength="400" autocomplete="off" spellcheck="false" placeholder="Type, Enter sends it" aria-label="Text to send"><small id="msgn">0</small><button type="button" class="btn go" id="b-send">Send</button></div>
+    </div>
+  </article>
+</section>
+
+<section class="desk kb" id="desk" aria-label="The app's buttons">
+  <div class="grp">
+    <div class="line">
+      <button type="button" class="btn" id="b-open">Open</button>
+      <button type="button" class="btn" id="b-mode" title="The next mode, as the radio's Mode button">Mode <small id="v-mode">-</small></button>
+    </div>
+    <div class="line">
+      <span class="lbl" id="l-center">Centre Hz</span>
+      <span class="txhz"><button type="button" id="b-dn" aria-label="Down">−</button><span id="v-center">----</span><button type="button" id="b-up" aria-label="Up">+</button></span>
+    </div>
+  </div>
+  <div class="grp">
+    <div class="kbst" id="kbst"><span>The app is closed: Open starts it on the radio.</span></div>
+    <div class="line" id="sqlline" hidden>
+      <span class="lbl">Squelch</span>
+      <span class="txhz"><button type="button" id="b-sqdn" aria-label="Squelch down">−</button><span id="v-sql">--</span><button type="button" id="b-squp" aria-label="Squelch up">+</button></span>
+      <button type="button" class="btn" id="b-sqoff">Off</button>
+    </div>
+  </div>
+  <div class="acts">
+    <button type="button" class="btn" id="b-resync" title="The receiver starts over">Resync</button>
+    <button type="button" class="btn" id="b-clear" title="Clears the text and the waterfall, here and on the radio">Clear</button>
+    <button type="button" class="btn stop" id="b-stop" title="Stop the transmission">Stop TX</button>
+  </div>
+  <span class="status" id="st"></span>
+</section>
+
+<p class="sub app-help">{{help}} The radio receives, decodes and keys on its own; this page shows its waterfall and
+its text panel and works its buttons. A click on the waterfall moves the decoder there (and our TX with it). Enter or
+Send keys what you typed; a macro keys the radio's own macro, its fields filled on the radio. Stop ends the
+transmission. Sending needs a paired browser in control that may transmit, as on the Panel. With no other app open on
+the radio, the page opens {{label}} there by itself.</p>
+</div>
+
+<script src="/static/js/radio_link.js?v=2"></script>
+<script src="/static/js/radio_session.js?v=9"></script>
+<script src="/static/js/app_wall.js?v=3"></script>
+<script>
+(function() {
+  "use strict";
+  const APP = {{!app}}, LABEL = {{!js_label}}, NAMES = {{!names}};   /* "psk", "olivia", "jtty"; the radio's names of it */
+  const MAXSPANS = 600;
+  let radio = null, kb = null, state = null, notes = -1, follow = true;
+  function status(text, error) { if (radio) radio.status(text, error); }
+  function act(s) { return !!radio && radio.act(s); }
+  /* this page's app open on the radio */
+  function mine() { return !!kb && kb.open && kb.app === APP; }
+  const autoOpen = RadioSession.autoOpen({cmd: "kb", names: NAMES, label: LABEL,
+    app: function() { return kb ? {open: mine()} : null; },
+    radio: function() { return state; }, can: function() { return radio ? radio.can() : "not connected"; },
+    send: function(s) { return !!radio && radio.send(s === "kb open" ? "kb open " + APP : s); }, status: status,
+    shown: function() { return radio ? radio.shown() : ""; }});
+
+  /* ---- the waterfall, the decoder's band over it ---- */
+  const css = getComputedStyle(document.querySelector(".app-page"));
+  const COL_ME = css.getPropertyValue("--c-me").trim(), COL_RX = css.getPropertyValue("--c-cq").trim();
+  const wf = AppWall.waterfall({now: Date.now, click: function(hz) {
+    if (mine()) { if (act("kb center " + Math.round(hz))) status("Decoder to " + Math.round(hz) + " Hz"); }
+  }, draw: function(c, W, H) {
+    if (!mine()) return;
+    const tx = !!kb.tx;
+    wf.mark(c, W, H, kb.flo, kb.width, tx ? COL_ME : COL_RX, tx ? "rgba(255,107,107,.14)" : "rgba(95,211,138,.12)",
+            (tx ? "TX " : "") + kb.center + " Hz");
+  }});
+
+  /* ---- the text, piece by piece (kbt: its id, ours or not, what is new of it; r: the piece whole, a JTTY message
+   * that grew; dim: heard off our frequency) ---- */
+  const txt = document.getElementById("txt"), pieces = {};
+  function atEnd() { return txt.scrollHeight - txt.scrollTop - txt.clientHeight < 40; }
+  function addText(p) {
+    const keep = follow && atEnd();
+    let el = pieces[p.id];
+    if (!el) {
+      const e = document.getElementById("txt-empty"); if (e) e.remove();
+      el = pieces[p.id] = document.createElement("span");
+      txt.appendChild(el);
+      while (txt.children.length > MAXSPANS) txt.removeChild(txt.firstChild);
+    }
+    el.className = p.tx ? "tx" : p.dim ? "dim" : "";
+    if (p.r) el.textContent = p.t; else el.textContent += p.t;
+    if (keep || follow) txt.scrollTop = txt.scrollHeight;
+  }
+  function clearText() {
+    Object.keys(pieces).forEach(function(k) { delete pieces[k]; });
+    txt.innerHTML = '<span class="empty" id="txt-empty">Nothing yet: the radio\'s text panel shows here as it fills.</span>';
+  }
+  $("#b-follow").on("click", function() {
+    follow = !follow; this.setAttribute("aria-pressed", String(follow));
+    if (follow) txt.scrollTop = txt.scrollHeight;
+  });
+
+  /* ---- the app's state ---- */
+  function showKb() {
+    const k = kb, on = mine();
+    $("#b-open").text(on ? "Close" : "Open").toggleClass("open", on);
+    $("#desk .btn:not(#b-open), #b-send, #msg, #desk .txhz button").prop("disabled", !on);
+    $("#b-stop").prop("disabled", false).toggleClass("down", on && !!k.tx);
+    $("#v-mode").text(on ? k.mode : "-");
+    $("#b-mode").prop("hidden", APP === "jtty");
+    $("#v-center").text(on ? k.center : "----");
+    $("#led-wf").toggleClass("off", !on || Date.now() - wf.last > 5000);
+    $("#led-rx").toggleClass("off", !on || !k.lock);
+    if (!on) wf.closed(k.open ? k.app.toUpperCase() + " is open on the radio: Open switches it to " + LABEL + "."
+                              : "The app is closed: Open starts it on the radio, and its waterfall shows here.");
+    else if (!wf.n) wf.closed("Waiting for the app's waterfall.");
+    $("#where").text(on ? k.mode + " · " + (k.dial / 1000).toFixed(1) + " kHz dial · " + (AppWall.band(k.dial) || "") : LABEL);
+    const $s = $("#kbst").empty();
+    if (!on) $s.append($("<span>").text("The app is closed: Open starts it on the radio."));
+    else {
+      const rx = APP === "psk" ? (k.lock ? "Squelch open" : "Squelch closed") : APP === "olivia" ? (k.lock ? "Locked" : "Searching") : "Listening";
+      $s.append($("<span>").append(k.tx ? $("<b class='tx'>").text("TRANSMITTING") : $("<b>").toggleClass("ok", !!k.lock).text(rx)));
+      if (k.q >= 0) $s.append($("<span>").text("Quality ").append($("<b>").text(k.q + " %")));
+      if (k.tol >= 0) $s.append($("<span>").text("Rx tol ").append($("<b>").text(k.tol + " Hz")));
+      $s.append($("<span>").text("DX ").append($("<b>").text(k.dx || "---")));
+      $s.append($("<span>").text(APP === "jtty" ? "Exchange " : "RST sent ").append($("<b>").text(k.rst || "-")));
+    }
+    $("#sqlline").prop("hidden", !on || k.sql < 0);
+    $("#v-sql").text(on && k.sql >= 0 ? (k.sql ? k.sql + " %" : "off") : "--");
+    showMacros();
+    wf.redraw();
+  }
+  let macrosShown = "";
+  function showMacros() {
+    const list = mine() ? kb.macros : [], key = JSON.stringify(list);
+    if (key === macrosShown) return;
+    macrosShown = key;
+    const $m = $("#macros").empty();
+    list.forEach(function(name, i) {
+      if (!name) return;
+      $m.append($('<button type="button" class="chip">').text(name).attr("title", "Keys the radio's macro " + (i + 1) + ", its fields filled on the radio")
+        .on("click", function() { act("kb macro " + i); }));
+    });
+  }
+  function showNote(k) {
+    if (notes >= 0 && k.notes !== notes && k.note) status(k.note, !!k.noteerr);
+    notes = k.notes;
+  }
+
+  /* ---- the buttons ---- */
+  function send() {
+    const t = String($("#msg").val()).trim();
+    if (!t || !mine()) return;
+    if (act("kb send " + t)) $("#msg").val("").trigger("input");
+  }
+  if (APP === "jtty") $("#l-center").text("Freq Hz");
+  $("#b-send").on("click", send);
+  $("#msg").on("keydown", function(e) { if (e.key === "Enter") { e.preventDefault(); send(); } })
+           .on("input", function() { $("#msgn").text(this.value.length); });
+  $("#b-open").on("click", function() { act(mine() ? "kb close" : "kb open " + APP); });
+  $("#b-mode").on("click", function() { act("kb mode"); });
+  $("#b-stop").on("click", function() { act("kb stop"); });
+  $("#b-clear").on("click", function() { act("kb clear"); });
+  $("#b-resync").on("click", function() { act("kb resync"); });
+  $("#b-dn").on("click", function() { if (mine()) act("kb center " + (kb.center - 5)); });
+  $("#b-up").on("click", function() { if (mine()) act("kb center " + (kb.center + 5)); });
+  $("#b-sqdn").on("click", function() { if (mine()) act("kb sql " + Math.max(0, kb.sql - 2)); });
+  $("#b-squp").on("click", function() { if (mine()) act("kb sql " + Math.min(95, (kb.sql || 60) + 2)); });
+  $("#b-sqoff").on("click", function() { if (mine()) act("kb sql 0"); });
+  setInterval(function() { if (kb) $("#led-wf").toggleClass("off", !mine() || Date.now() - wf.last > 5000); }, 1000);
+
+  radio = AppWall.connect({
+    hello: ["kb wf 1"],
+    onOpen: function() { clearText(); notes = -1; },     /* the radio sends what it kept again */
+    onText: function(head, body) {
+      if (head === "kb") { kb = JSON.parse(body); showNote(kb); showKb(); autoOpen(); }
+      else if (head === "kbt") addText(JSON.parse(body));
+      else if (head === "kbclear") clearText();
+      else if (head === "state") { state = Object.assign(state || {}, JSON.parse(body)); autoOpen(); }
+    },
+    onBinary: function(buf) { if (mine()) wf.row(buf); },
+  });
+  function fit() {
+    const wall = document.getElementById("wall");
+    if (window.innerWidth <= 760) { wall.style.height = ""; return; }
+    const top = wall.getBoundingClientRect().top + window.scrollY, desk = document.getElementById("desk").offsetHeight;
+    wall.style.height = Math.max(440, window.innerHeight - top - desk - 22) + "px";
+    wf.redraw();
+  }
+  window.addEventListener("resize", fit);
+  fit();
+})();
+</script>

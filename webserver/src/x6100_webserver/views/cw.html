@@ -1,0 +1,171 @@
+% rebase('base.html', title='CW')
+<link href="/static/css/apps.css?v=2" rel="stylesheet">
+<style>
+/* The CW page: the radio's CW decoder and its keyer from the browser. The radio decodes (Settings > CW) and keys
+ * at its KEY speed on its own; the page shows the decoder's text ("cw" over the Panel's socket) and sends lines to
+ * the keyer ("cwtx ...", src/remote_server.c). SPDX-License-Identifier: LGPL-2.1-or-later */
+.cw-wall{display:flex;flex-direction:column;height:560px;min-height:380px}
+.cw-wall .mon{flex:1}
+.cw-wall .mb{display:flex;flex-direction:column}
+.cw-wall .tbox{position:relative;flex:1;min-height:0}
+.kbtext{position:absolute;inset:0;overflow-y:auto;margin:0;padding:10px 14px;white-space:pre-wrap;word-break:break-word;
+  font:16px/1.6 var(--mono);color:var(--text);scrollbar-width:thin;scrollbar-color:var(--line2) transparent}
+.kbtext .tx{color:var(--c-me)}
+.kbtext .empty{color:var(--dim);font:13px system-ui,sans-serif}
+.kb-say{display:flex;gap:6px;padding:8px 10px;border-top:1px solid var(--line);background:var(--well)}
+.kb-say input{flex:1;min-width:0;font:15px var(--mono);padding:6px 9px;text-transform:uppercase}
+.kb-say .btn.go{color:#111;background:var(--accent);border-color:var(--accent)}
+.kb-mac{display:flex;flex-wrap:wrap;gap:5px;padding:7px 10px 0;background:var(--well)}
+.kb-mac .chip{border:1px solid var(--line2)}
+.kbst{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:13px;color:var(--dim)}
+.kbst b{font:600 13.5px var(--mono);color:var(--text)}
+.kbst .tx{color:var(--err)} .kbst .ok{color:var(--ok)} .kbst .warn{color:var(--accent)}
+.desk.cw{grid-template-columns:auto minmax(0,1fr) auto}
+@media (max-width:760px){
+  .cw-wall{height:auto!important}
+  .cw-wall .mb{height:55vh;min-height:300px;flex:none}
+  .desk.cw{grid-template-columns:1fr}
+  main{padding-bottom:20px}
+}
+</style>
+
+<div class="app-page">
+<h2><svg class="i"><use href="#i-cw"/></svg>CW</h2>
+<div class="app-top">
+  <span class="lbl" id="where">-</span>
+  <span id="ses" class="health"></span><span class="grow"></span><span id="health" class="health"></span>
+</div>
+
+<section class="cw-wall" id="wall">
+  <article class="mon">
+    <div class="mh"><span class="led off" id="led-dec"></span><h3>Decoder</h3>
+      <span class="lbl">received, <span style="color:var(--c-me)">sent from here</span></span>
+      <div class="meta"><button type="button" class="chip" id="b-follow" aria-pressed="true" title="Keep the newest text in view">Follow</button>
+        <button type="button" class="chip" id="b-clear" title="Clears this page's text (the radio keeps its own)">Clear</button></div></div>
+    <div class="mb">
+      <div class="tbox"><pre class="kbtext" id="txt"><span class="empty" id="txt-empty">Nothing decoded yet: with the radio in CW and its decoder on (Settings > CW), what it hears shows here.</span></pre></div>
+      <div class="kb-mac" id="quick"></div>
+      <div class="kb-say"><input id="msg" maxlength="400" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="Type, Enter keys it" aria-label="Text to key"><button type="button" class="btn go" id="b-send">Send</button></div>
+    </div>
+  </article>
+</section>
+
+<section class="desk cw" id="desk" aria-label="The keyer">
+  <div class="grp">
+    <div class="line">
+      <button type="button" class="btn" id="b-mode" title="Puts the radio in CW (an app that holds the mode closes first)">CW mode</button>
+    </div>
+    <div class="line">
+      <span class="lbl">WPM</span>
+      <span class="txhz"><button type="button" id="b-dn" aria-label="Slower">−</button><span id="v-wpm">--</span><button type="button" id="b-up" aria-label="Faster">+</button></span>
+    </div>
+  </div>
+  <div class="grp">
+    <div class="kbst" id="kbst"><span>Connecting...</span></div>
+  </div>
+  <div class="acts" style="grid-template-columns:auto">
+    <button type="button" class="btn stop" id="b-stop" title="Stops the keyer">Stop</button>
+  </div>
+  <span class="status" id="st"></span>
+</section>
+
+<p class="sub app-help">The radio decodes CW and keys it on its own; this page shows what its decoder makes of the
+signal and sends lines to its keyer at the KEY speed. {CALL} becomes the radio's callsign, as on its CW keyboard. Sending needs the radio in CW (CW mode puts it there) and a paired browser in control that may
+transmit, as on the Panel. Stop ends the sending at once.</p>
+</div>
+
+<script src="/static/js/radio_link.js?v=2"></script>
+<script src="/static/js/radio_session.js?v=9"></script>
+<script src="/static/js/app_wall.js?v=3"></script>
+<script>
+(function() {
+  "use strict";
+  const QUICK = ["CQ CQ CQ DE {CALL} {CALL} K", "DE {CALL}", "TU 73", "QRZ?", "AGN?", "5NN"];   /* {CALL}: the radio fills in our call */
+  let radio = null, cw = null, state = null, notes = -1, follow = true, lastTx = "";
+  function status(text, error) { if (radio) radio.status(text, error); }
+  function act(s) { return !!radio && radio.act(s); }
+
+  /* ---- the text: the decoder's (as it comes, "cw"), our lines in red ---- */
+  const txt = document.getElementById("txt");
+  let cur = null, curTx = null;
+  function add(text, tx) {
+    if (!text) return;
+    const e = document.getElementById("txt-empty"); if (e) e.remove();
+    if (!cur || curTx !== tx) {
+      cur = document.createElement("span"); curTx = tx;
+      if (tx) cur.className = "tx";
+      txt.appendChild(cur);
+      while (txt.children.length > 400) txt.removeChild(txt.firstChild);
+    }
+    cur.textContent += text;
+    if (cur.textContent.length > 20000) cur.textContent = cur.textContent.slice(-10000);
+    if (follow) txt.scrollTop = txt.scrollHeight;
+  }
+  function clearText() {
+    cur = null; curTx = null;
+    txt.innerHTML = '<span class="empty" id="txt-empty">Nothing decoded yet.</span>';
+  }
+  $("#b-follow").on("click", function() { follow = !follow; this.setAttribute("aria-pressed", String(follow)); if (follow) txt.scrollTop = txt.scrollHeight; });
+  $("#b-clear").on("click", clearText);
+
+  /* ---- the keyer's state ---- */
+  function showCw() {
+    const k = cw;
+    $("#v-wpm").text(k.wpm);
+    $("#b-mode").text(k.cw ? "In CW" : "CW mode").toggleClass("open", !!k.cw);
+    $("#b-stop").toggleClass("down", !!k.busy);
+    $("#led-dec").toggleClass("off", !k.cw || !k.dec);
+    const $s = $("#kbst").empty();
+    if (!k.cw) $s.append($("<b class='warn'>").text(state && state.app ? state.app + " is open on the radio: CW mode closes it" : "The radio is not in CW: CW mode puts it there"));
+    else if (k.busy) $s.append($("<span>").append($("<b class='tx'>").text("KEYING"), k.ours && k.text ? $("<span>").text(" " + k.text) : ""));
+    else $s.append($("<span>").append($("<b class='ok'>").text("Ready")));
+    if (!k.dec) $s.append($("<span>").text("The decoder is off on the radio (Settings > CW)"));
+    if (k.ours && k.text && k.text !== lastTx) { lastTx = k.text; add("\n" + k.text + "\n", true); }
+    if (!k.busy) lastTx = "";
+  }
+  function showNote(k) {
+    if (notes >= 0 && k.notes !== notes && k.note) status(k.note, !!k.noteerr);
+    notes = k.notes;
+  }
+  function where() {
+    if (!state) return;
+    $("#where").text((state.freq / 1000).toFixed(2) + " kHz" + (AppWall.band(state.freq) ? " · " + AppWall.band(state.freq) : ""));
+  }
+
+  /* ---- the buttons ---- */
+  function send(t) {
+    t = String(t).trim();
+    if (!t) return false;
+    return act("cwtx send " + t);
+  }
+  $("#b-send").on("click", function() { if (send($("#msg").val())) $("#msg").val(""); });
+  $("#msg").on("keydown", function(e) { if (e.key === "Enter") { e.preventDefault(); $("#b-send").trigger("click"); } });
+  QUICK.forEach(function(q) {
+    $("#quick").append($('<button type="button" class="chip">').text(q).attr("title", "Keys " + q)
+      .on("click", function() { send(q); }));
+  });
+  $("#b-mode").on("click", function() { act("cwtx mode"); });
+  $("#b-stop").on("click", function() { act("cwtx stop"); });
+  $("#b-dn").on("click", function() { if (cw) act("cwtx wpm " + (cw.wpm - 1)); });
+  $("#b-up").on("click", function() { if (cw) act("cwtx wpm " + (cw.wpm + 1)); });
+
+  radio = AppWall.connect({
+    hello: [],
+    onOpen: function() { clearText(); notes = -1; lastTx = ""; },   /* the radio sends the decoder's text it kept again */
+    onText: function(head, body) {
+      if (head === "cwtx") { cw = JSON.parse(body); showNote(cw); showCw(); }
+      else if (head === "cw") add(JSON.parse(body), false);
+      else if (head === "state") { state = Object.assign(state || {}, JSON.parse(body)); where(); if (cw) showCw(); }
+    },
+    onBinary: function() {},
+  });
+  function fit() {
+    const wall = document.getElementById("wall");
+    if (window.innerWidth <= 760) { wall.style.height = ""; return; }
+    const top = wall.getBoundingClientRect().top + window.scrollY, desk = document.getElementById("desk").offsetHeight;
+    wall.style.height = Math.max(380, window.innerHeight - top - desk - 22) + "px";
+  }
+  window.addEventListener("resize", fit);
+  fit();
+})();
+</script>
