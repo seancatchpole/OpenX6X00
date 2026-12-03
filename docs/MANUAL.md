@@ -9619,48 +9619,87 @@ opens over the whole screen, the arrow goes back to the list.
 
 ### PSK, Olivia, JTTY and CW in the browser
 
-Apps > PSK (`http://x6100.local/psk`), Apps > Olivia
-(`http://x6100.local/olivia`) and Apps > JTTY (`http://x6100.local/jtty`)
-show the radio's PSK window (PSK31 and PSK63), its Olivia window (Olivia and
-Contestia) and its JTTY window on one page each:
+The web configurator has a page for each of the radio's keyboard modes. Open
+them from the Apps menu:
 
-- Waterfall: the app's own, the audio it decodes, with the decoder's band
-  on it in green (red while transmitting). A click moves the decoder there,
-  as the main knob does: PSK then snaps onto the signal under it, Olivia
-  rebuilds its receiver. Our TX goes where the decoder is.
-- Text: the radio's text panel as it fills, received text in white and ours
-  in red, line for line (a line the radio only wraps is one line here). A
-  page that opens later gets what the radio kept of it. Follow keeps the
-  newest text in view.
-- A line to type: Enter or Send keys it as the radio's Free Text does. The
-  radio's macros are chips over it, keyed with their fields (DX call, RST
-  and the others) filled on the radio, as its macro buttons do.
-- The buttons: Open or Close, Mode (PSK31/PSK63, or the next Olivia or
-  Contestia variant), the centre with - and + (5 Hz), Resync, Clear (the
-  text and the waterfall, on the radio too) and Stop TX. Beside them what
-  the receiver does (PSK: squelch open or closed, Olivia: locked or
-  searching), its quality, the DX call and the RST sent. PSK's squelch has
-  - and + and Off.
+| Page   | Address                       | Radio app                     |
+|--------|-------------------------------|-------------------------------|
+| PSK    | `http://x6100.local/psk`      | PSK31 and PSK63               |
+| Olivia | `http://x6100.local/olivia`   | Olivia and Contestia          |
+| JTTY   | `http://x6100.local/jtty`     | JTTY                          |
+| CW     | `http://x6100.local/cwapp`    | the CW decoder and keyer      |
 
-JTTY's page is the same with JTTY's own ways: a message grows on its line
-frame by frame, as on the radio, and one heard off our frequency is dimmed
-with its audio Hz in front; the frequency is that of the lowest tone (Freq
-Hz, the band drawn over the four tones); the macros are the radio's F1-F8
-(the exchange its serial, shown beside them), and the Rx tolerance is
-shown. A typed line goes out in upper case, 80 characters at most. JTTY
-has one mode and no squelch.
+On an X6200, use `x6200.local` instead of `x6100.local`.
 
-Apps > CW (`http://x6100.local/cwapp`) shows what the radio's CW decoder
-makes of the signal (Settings > CW turns it on), and sends lines to its
-keyer at the KEY speed, with WPM - and +. {CALL} in a line becomes the
-radio's callsign, as on its CW keyboard; the chips key the usual lines.
-CW mode puts the radio in CW, closing an app that holds the mode first.
-A line is refused while the keyer is still sending: wait, or Stop.
+#### PSK and Olivia
 
-Keying needs a paired browser in control whose session may transmit, as
-the Panel's PTT does. The radio's answer to a command shows on the page's
-status line ("TX busy", "No DX call: set it first"). The PSK and Olivia
-pages open their app on the radio by themselves, as the FT8 page does.
+When you open the page, it starts the app on the radio for you, just like the
+FT8 page does.
+
+**Waterfall.** This is the app's own waterfall. The green band shows where the
+decoder is listening (it turns red while you transmit). Click anywhere on the
+waterfall to move the decoder there, the same as turning the main knob. PSK
+locks onto the nearest signal; Olivia restarts its receiver. You transmit on
+the same frequency the decoder is on.
+
+**Text.** Received text is white and your own text is red. If you open the
+page partway through a QSO, you'll see what the radio has kept so far. The
+Follow button keeps the newest text in view; click it to turn that off.
+
+**Sending.** Type a line and press Enter or Send. The radio's macros appear as
+buttons above the text box. They fill in the DX call, RST and other fields
+exactly as the radio's own macro buttons do.
+
+**Controls.**
+
+- **Open / Close** starts or closes the app on the radio.
+- **Mode** steps through PSK31 and PSK63, or through the Olivia and Contestia
+  variants.
+- **- / +** moves the centre frequency by 5 Hz.
+- **Resync** restarts the receiver.
+- **Clear** clears the text and the waterfall, on the radio as well.
+- **Stop TX** stops transmitting.
+- **Squelch** (PSK only): - and + change the threshold, Off turns it off.
+
+The status line shows whether the squelch is open (PSK) or the receiver is
+locked (Olivia), the signal quality, the DX call and the RST you sent.
+
+#### JTTY
+
+The JTTY page works like the PSK and Olivia pages, with a few differences:
+
+- Each message fills in on its line as its frames arrive, as on the radio.
+  Messages heard off your frequency are greyed out, with their audio
+  frequency in front.
+- The frequency control is labelled **Freq Hz** and sets the lowest of JTTY's
+  four tones. The band on the waterfall covers all four.
+- The macro buttons are the radio's F1 to F8. The status line shows your
+  contest exchange (599 and your serial number) and the Rx tolerance.
+- Text is sent in upper case, up to 80 characters.
+- There is no Mode button and no squelch.
+
+#### CW
+
+The CW page shows the text from the radio's CW decoder. Turn the decoder on
+in Settings > CW.
+
+- **CW mode** switches the radio to CW. If another app is using the radio's
+  mode, it is closed first.
+- Type a line and press Send to key it at the radio's KEY speed. **WPM - and
+  +** change the speed.
+- `{CALL}` in a line is replaced with your callsign, as on the radio's CW
+  keyboard. The buttons above the text box send common lines such as CQ,
+  TU 73 and 5NN.
+- You can't send a new line while the keyer is still sending. Wait for it to
+  finish, or press **Stop**.
+
+#### Who can transmit
+
+To transmit from any of these pages, your browser must be paired, in control,
+and allowed to transmit, just as for the Panel page's PTT button (see
+[Transmitting from the browser](#transmitting-from-the-browser)). If the radio
+refuses a command, the reason appears on the page's status line, for example
+"TX busy" or "No DX call: set it first".
 
 ### WeFax in the browser
 
