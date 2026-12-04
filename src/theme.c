@@ -23,10 +23,11 @@
 #endif
 
 enum { B_RFGURU, B_LEGACY, B_OUTDOOR, B_CLASSIC, B_OUTDOOR_NEG, B_VISION, B_BLACK_METAL, B_TOTAL_BLACK, B_ONEBIT,
-       B_COUNT };
+       B_ONEBIT_INV, B_COUNT };
 
 static const char *const builtin_names[B_COUNT] = {"RF.Guru", "Legacy", "Outdoor", "Classic", "Outdoor-Negative",
-                                                   "VISION", "Black Metal", "Total Black", "1bit"};
+                                                   "VISION", "Black Metal", "Total Black", "1bit",
+                                                   "1bit Inverse"};
 
 /* 1bit: black on one white, as a monochrome LCD. These roles are the paper (screen, boxes, the text
  * on what is inverted), every other one the ink: what is on or selected is an ink box, and the mono
@@ -211,10 +212,13 @@ static void use_builtin(int b) {
                                       .waterfall = {0x000000, 0x000418, 0x00145e, 0x0a5ad2, 0x28c8f0, 0xc8f05a},
                                       .waterfall_n = 6};
     }
-    if (b == B_ONEBIT) {
+    if (b == B_ONEBIT || b == B_ONEBIT_INV) {
         /* paper a little warm, as a reflective LCD: it reads as a display, not as paper-white glare,
-         * and a stray pure white shows up as a third colour in the two-colour check */
-        const uint32_t ink = 0x000000, paper = 0xefece2;
+         * and a stray pure white shows up as a third colour in the two-colour check.
+         * 1bit Inverse: the same screen with the two swapped, light ink on black paper (what is on or
+         * selected a light box); pictures stay positive (mono.c) */
+        const uint32_t dark = 0x000000, light = 0xefece2;
+        const uint32_t ink = b == B_ONEBIT ? dark : light, paper = b == B_ONEBIT ? light : dark;
 
         for (int i = 0; i < TC_COUNT; i++) colors[i] = ink;
         for (size_t i = 0; i < sizeof(onebit_paper) / sizeof(onebit_paper[0]); i++) colors[onebit_paper[i]] = paper;

@@ -37,25 +37,41 @@
 
 static bool       on;
 static lv_color_t ink, paper;
-static uint32_t   ink24, paper24, paper_luma;
+static uint32_t   ink24, paper24, ink_luma, paper_luma, light_luma;
+static bool       ink_dark;     /* the ink is the darker of the two (1bit; 1bit Inverse: the paper is) */
 
 static uint32_t luma(lv_color_t c) {
     return (c.ch.red * 77 + c.ch.green * 150 + c.ch.blue * 29) >> 8;
 }
 
+/* The theme's two colours as they are; any other colour by its lightness, dark to the ink and light
+ * to the paper, also when the ink is the light one (1bit Inverse): that screen is 1bit's negative */
 lv_color_t mono_snap(lv_color_t c) {
+    uint32_t rgb = c.full & 0xffffff;
+
+    if (rgb == ink24) return ink;
+    if (rgb == paper24) return paper;
     return luma(c) >= 128 ? paper : ink;
 }
 
-/* A picture's pixel: ink and paper as they are, other colours dithered by their lightness against the paper */
+/* A pixel already drawn (ink or paper) is the ink */
+static inline bool is_ink(lv_color_t c) {
+    uint32_t l = luma(c);
+
+    return (l > ink_luma ? l - ink_luma : ink_luma - l) < (l > paper_luma ? l - paper_luma : paper_luma - l);
+}
+
+/* A picture's pixel: ink and paper as they are, other colours dithered by their lightness against the
+ * lighter of the two, dark where the picture is dark (a photo stays positive on 1bit Inverse too) */
 static inline lv_color_t picture_px(lv_color_t c, int x, int y) {
     uint32_t rgb = c.full & 0xffffff;
 
     if (rgb == ink24) return ink;
     if (rgb == paper24) return paper;
-    uint32_t l = luma(c) * 255 / paper_luma;
+    uint32_t l = luma(c) * 255 / light_luma;
+    bool     d = mono_dither(255 - (l > 255 ? 255 : l), x, y);
 
-    return mono_dither(255 - (l > 255 ? 255 : l), x, y) ? ink : paper;
+    return d == ink_dark ? ink : paper;
 }
 
 static void mono_blend(lv_draw_ctx_t *ctx, const lv_draw_sw_blend_dsc_t *dsc) {
@@ -169,7 +185,7 @@ static void mono_draw_letter(lv_draw_ctx_t *ctx, const lv_draw_label_dsc_t *dsc,
                     uint8_t a = p->ch.alpha;
 
                     if (transp ? a != 0xff : a == 0) continue;   /* see-through: neither */
-                    if (luma(*p) < 128) n_ink++;
+                    if (is_ink(*p)) n_ink++;
                     else n_paper++;
                 }
             }
@@ -265,7 +281,10 @@ void mono_set(bool mono) {
     paper   = lv_color_hex(theme_shape.paper);
     ink24   = theme_shape.ink & 0xffffff;
     paper24 = theme_shape.paper & 0xffffff;
-    paper_luma = LV_MAX(1, luma(paper));
+    ink_luma   = luma(ink);
+    paper_luma = luma(paper);
+    light_luma = LV_MAX(1, LV_MAX(ink_luma, paper_luma));
+    ink_dark   = ink_luma <= paper_luma;
     if (!disp) return;
     hooks(disp->driver->draw_ctx, mono);
     disp->driver->antialiasing = !mono;     /* nearest pixel in transformed pictures */

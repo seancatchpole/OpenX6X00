@@ -7,12 +7,12 @@ shapes, the font and the waterfall palette.
 Built in: **RF.Guru** (default: near-black surfaces, gold for what is on, electric blue as the second accent), **Classic** (black, grey keys, the look of a classic transceiver)
 **Outdoor** (light, for the sun), **Outdoor-Negative** (Outdoor with the
 lightness inverted: dark, the hues kept), **1bit** (black on one white, like a
-monochrome LCD), **Amber Trey** (amber LCD glass, see below) and, not offered in the menu, Legacy. More themes are JSON files
+monochrome LCD), **1bit Inverse** (1bit's negative: light on black), **Amber Trey** (amber LCD glass, see below) and, not offered in the menu, Legacy. More themes are JSON files
 on the SD card in `/mnt/themes/`, one per file: `/mnt/themes/My theme.json`
 shows up as *My theme* in Settings -> Display -> INTERFACE -> Theme. Choosing a theme
 applies it at once, without restarting the radio app (an open app closes).
 
-On base `1bit` every pixel on the screen is ink or paper: a colour a file gives a
+On base `1bit` or `1bit Inverse` every pixel on the screen is ink or paper: a colour a file gives a
 role is drawn as the nearer of the two, a see-through box as a solid one (a faint
 one as a 50 % stipple), pictures as dots. `ink` and `paper` set the two colours.
 
@@ -55,14 +55,14 @@ Every key is optional: what a file does not set comes from its `base`.
 
 | Key | Meaning |
 |---|---|
-| `base` | `RF.Guru`, `Classic`, `Legacy`, `Outdoor`, `Outdoor-Negative`, `VISION`, `Black Metal`, `Total Black`, `1bit` or `Amber Trey` (default RF.Guru) |
+| `base` | `RF.Guru`, `Classic`, `Legacy`, `Outdoor`, `Outdoor-Negative`, `VISION`, `Black Metal`, `Total Black`, `1bit`, `1bit Inverse` or `Amber Trey` (default RF.Guru) |
 | `colors` | role -> `#rrggbb`, roles below |
 | `radius`, `radius_btn`, `radius_popup` | corners of the boxes (top bar, strip, windows), of the bottom buttons, of menus and panels in the apps |
 | `border` | border width of boxes and buttons (3 or more: high contrast boxes) |
 | `btn_gradient`, `box_gradient` | vertical gradient `btn` -> `btn_grad` on the buttons, `bar` -> `bar_grad` etc. on the boxes |
 | `focus_solid` | the focused control in Settings is filled with `focus` (else half see-through) |
 | `font` | `sony`, `roboto`, `dejavu`, `arial`, `pixel` (1bit's), `codec` (Share Tech Mono, the Codec theme's) or `rcond` (Roboto Condensed, the deck themes' and Ops Room's); without it the base's own (Arial on Classic, Roboto Condensed on Black Metal, Total Black and Amber Trey, pixel on 1bit), on the other bases the font chosen in Settings |
-| `ink`, `paper` | on base `1bit` only: its two colours (`#000000` and `#efece2`), say a green LCD that still has only two |
+| `ink`, `paper` | on base `1bit` or `1bit Inverse` only: its two colours (`#000000` and `#efece2`, the other way round on 1bit Inverse), say a green LCD that still has only two. The ink may be the lighter one: other colours still go dark to the ink and light to the paper, pictures stay positive |
 | `waterfall` | 2 to 16 colours from weak to strong signal |
 | `waterfall_steps` | 0 smooth, else that many flat bands |
 | `mark` | encoder LED on the buttons: `[x, width, height]`, centred in height; without it the bar on the left edge |
